@@ -307,27 +307,32 @@ func (searchSvc *openSearchService) getByQuery(qry helpers.LogQuery) error {
 		return nil
 	}
 
-	var lastSort []interface{} // Stores last sort values
-	for {
-		// Set search_after if it's not the first request
-		if len(lastSort) > 0 {
-			query["search_after"] = lastSort
-		}
+	// Seed search_after from the page already fetched above. Without this the
+	// loop's first iteration sent the identical request again and appended the
+	// same hits a second time, so every document on page one came back twice -
+	// the duplication the dashboard used to work around by de-duplicating on
+	// _id. A short first page also means there is nothing left to page.
+	hits := searchSvc.RawAlerts.Hits.Hits
+	if len(hits) == 0 {
+		return nil
+	}
+	lastSort := hits[len(hits)-1].Sort
 
-		// Execute the query
+	for {
+		if len(lastSort) == 0 {
+			break // nothing to page from
+		}
+		query["search_after"] = lastSort
+
 		hits, err := searchSvc.fetchNextBatch(query)
 		if err != nil {
 			break
 		}
-
-		// Process results
 		if len(hits) == 0 {
 			break // No more data
 		}
 
-		// Update last sort values
 		lastSort = hits[len(hits)-1].Sort
-
 		searchSvc.RawAlerts.Hits.Hits = append(searchSvc.RawAlerts.Hits.Hits, hits...)
 	}
 

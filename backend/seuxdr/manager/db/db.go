@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 
 	"github.com/glebarez/sqlite"
@@ -65,8 +66,16 @@ func NewDBClient(dbPath string, migrationsPath string, foreignKeysEnabled bool) 
 		return dbClient, fmt.Errorf("migrating database failed %s", err)
 	}
 
+	// Info logs every SQL statement with its timing. On a busy manager that is
+	// several stdout writes per agent log line, on top of the queries
+	// themselves. Keep it available for debugging, off by default.
+	gormLogLevel := logger.Warn
+	if os.Getenv("SEUXDR_DB_DEBUG") == "1" {
+		gormLogLevel = logger.Info
+	}
+
 	gormDB, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Info),
+		Logger: logger.Default.LogMode(gormLogLevel),
 	})
 	if err != nil {
 		return dbClient, err

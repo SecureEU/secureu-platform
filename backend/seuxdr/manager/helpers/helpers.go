@@ -61,22 +61,23 @@ func GetLatestCA(cas []*db.CA) (*db.CA, error) {
 	return latestCA, nil
 }
 
-// GetLatestCA retrieves the CA with the latest valid_until date from a list of CAs
-func GetLatestServerCert(cas []*db.ServerCert) (*db.ServerCert, error) {
-	if len(cas) == 0 {
-		return nil, fmt.Errorf("the CA list is empty")
+// GetLatestServerCert retrieves the server certificate with the latest
+// valid_until date. Copy-pasted from GetLatestCA, which is why it used to carry
+// that function's doc comment and report "the CA list is empty" when a server
+// certificate lookup failed.
+func GetLatestServerCert(certs []*db.ServerCert) (*db.ServerCert, error) {
+	if len(certs) == 0 {
+		return nil, fmt.Errorf("the server certificate list is empty")
 	}
 
-	// Assume the first CA is the latest initially
-	latestCA := cas[0]
-
-	for _, ca := range cas[1:] {
-		if ca.ValidUntil.After(latestCA.ValidUntil) {
-			latestCA = ca
+	latest := certs[0]
+	for _, cert := range certs[1:] {
+		if cert.ValidUntil.After(latest.ValidUntil) {
+			latest = cert
 		}
 	}
 
-	return latestCA, nil
+	return latest, nil
 }
 
 func CopyFile(src, dst string) error {
