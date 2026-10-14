@@ -3,6 +3,12 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import {
+  isCompromised,
+  isExploitSuccessful,
+  isHighRiskRank,
+  isRealExploitPath,
+} from '@/utils/exploitSeverity'
+import {
   Shield,
   Crosshair,
   ShieldCheck,
@@ -112,7 +118,7 @@ export default function UnifiedDashboard() {
       ])
 
       const scans = Array.isArray(scansRes) ? scansRes : []
-      const exploitScans = Array.isArray(exploitRes) ? exploitRes : (exploitRes?.data || [])
+      const exploitScans = Array.isArray(exploitRes) ? exploitRes : []
       const agents = Array.isArray(agentsData) ? agentsData : []
       const orgs = Array.isArray(orgsData) ? orgsData : []
 
@@ -163,30 +169,26 @@ export default function UnifiedDashboard() {
 
       // ZAP's riskdesc only ever says High/Medium/Low/Informational, so with
       // web scans as the only source the Critical figure was structurally
-      // always 0. Exploitation results are the one place genuinely critical
-      // findings come from, so they feed the same counters:
-      //   a confirmed compromise          -> critical
-      //   an exploit metasploit rates
-      //   excellent or great for a
-      //   service that is actually exposed -> high
-      const COMPROMISED = /session|shell|meterpreter|success|opened/i
+      // always 0. Exploitation results are where genuinely critical findings
+      // come from, so they feed the same counters. The severity rules live in
+      // utils/exploitSeverity so the dashboard and the exploitation pages
+      // cannot drift apart on what "successful" means.
       exploitScans.forEach(scan => {
         const logs = Array.isArray(scan.exploit_logs) ? scan.exploit_logs : []
-        const compromised = new Set()
-        logs.forEach(log => {
-          // "\_" paths are msf target sub-rows that older builds tried to run.
-          if (!String(log.path || '').includes('/')) return
-          if (COMPROMISED.test(String(log.exploitation_status || ''))) {
+        const owned = new Set()
+        logs.filter(log => isRealExploitPath(log.path)).forEach(log => {
+          if (isCompromised(log)) {
             vulnCounts.critical++
-            compromised.add(log.path)
+            owned.add(log.path)
+          } else if (isExploitSuccessful(log)) {
+            vulnCounts.high++
+            owned.add(log.path)
           }
         })
+
         const found = Array.isArray(scan.exploits) ? scan.exploits : []
-        found.forEach(exploit => {
-          if (!String(exploit.path || '').includes('/')) return
-          if (compromised.has(exploit.path)) return   // already counted as critical
-          if (/excellent|great/i.test(String(exploit.rank || ''))) vulnCounts.high++
-        })
+        found.filter(e => isRealExploitPath(e.path) && !owned.has(e.path))
+          .forEach(e => { if (isHighRiskRank(e.rank)) vulnCounts.high++ })
       })
 
       // --- Compute defensive stats from SIEM ---

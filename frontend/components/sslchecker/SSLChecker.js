@@ -61,7 +61,13 @@ const AskAIExplanation = ({ host, isOpen, onClose }) => {
 
       const res = await fetch(`${API_URL}/api/ask/stream`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          // The sibling calls in this file all send this; without it an ngrok
+          // tunnel answers with its HTML warning page and the NDJSON parse dies.
+          'ngrok-skip-browser-warning': '1',
+        },
+        credentials: 'include',
         body: JSON.stringify({ question: asked, scan_id: String(host.id) }),
       });
       if (!res.ok) {
@@ -77,39 +83,33 @@ const AskAIExplanation = ({ host, isOpen, onClose }) => {
       // the remainder in `buffer` until its newline shows up.
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
+      const show = content => setConversation([...newConversation, { role: 'assistant', content }]);
       let answer = '';
       let buffer = '';
-      let failed = null;
 
-      setConversation([...newConversation, { role: 'assistant', content: '' }]);
+      show('');
 
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
 
+        // A network chunk can split a line, so hold the remainder back.
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
         for (const line of lines) {
           if (!line.trim()) continue;
           let event;
           try { event = JSON.parse(line); } catch { continue; }
-          if (event.error) { failed = event.error; break; }
-          if (event.token) {
-            answer += event.token;
-            setConversation([...newConversation, { role: 'assistant', content: answer }]);
-          }
+          // Once tokens are flowing the status is already sent, so a failure
+          // arrives as data. The catch below renders it like any other error.
+          if (event.error) throw new Error(event.error);
+          if (event.token) answer += event.token;
         }
-        if (failed) break;
+        if (answer) show(answer);
       }
 
-      if (failed) throw new Error(failed);
-      if (!answer) {
-        setConversation([
-          ...newConversation,
-          { role: 'assistant', content: 'The model returned an empty answer.' },
-        ]);
-      }
+      if (!answer) show('The model returned an empty answer.');
     } catch (error) {
       setConversation([
         ...newConversation,

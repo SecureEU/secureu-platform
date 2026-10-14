@@ -1,6 +1,6 @@
 import json
 from flask import Blueprint
-from flask import Response, jsonify, request, stream_with_context
+from flask import Response, jsonify, request
 from .db import insert_scan_result, get_scans, get_scan, get_latest_scans
 from app.services.certificate import get_certificate
 from app.services.headers import get_header
@@ -215,6 +215,10 @@ def get_ai_response_stream():
     if host_data is None:
         return jsonify({"success": False, "response": "Scan not found"}), 404
 
+    # Not stream_with_context: it keeps the request context alive until the
+    # generator is exhausted, so close_db never fires and the sqlite handle in
+    # `g` stays open for the whole 30-180s generation. Nothing in generate()
+    # touches the request - question and host_data are already in hand.
     def generate():
         # Errors reach the client as a token, because the 200 is already sent.
         for ok, piece in stream_ai_overview(question, host_data):
@@ -224,7 +228,7 @@ def get_ai_response_stream():
         yield json.dumps({"done": True}) + "\n"
 
     return Response(
-        stream_with_context(generate()),
+        generate(),
         mimetype="application/x-ndjson",
         # Without this a reverse proxy may buffer the whole response and undo
         # the point of streaming.

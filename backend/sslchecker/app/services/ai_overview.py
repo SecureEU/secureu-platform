@@ -34,31 +34,29 @@ def _summarise_host_data(host_data):
     try:
         row = dict(host_data)
     except (TypeError, ValueError):
-        return json.dumps(host_data, default=str)
+        row = {}
 
     if "host" not in row and "ssl_version" not in row:
         return json.dumps(host_data, default=str)
 
-    def as_json(value):
+    def as_dict(value):
+        """Both columns hold JSON text in the row get_scan returns."""
         if isinstance(value, str):
             try:
-                return json.loads(value)
+                value = json.loads(value)
             except (ValueError, TypeError):
                 return {}
-        return value if isinstance(value, (dict, list)) else {}
+        return value if isinstance(value, dict) else {}
 
-    headers = as_json(row.get("header_values"))
-    protocols = as_json(row.get("protocols"))
+    headers = as_dict(row.get("header_values"))
+    protocols = as_dict(row.get("protocols"))
 
-    versions, cipher_count = [], 0
-    if isinstance(protocols, dict):
-        versions = sorted(k for k, v in protocols.items() if v)
-        cipher_count = sum(len(v) for v in protocols.values() if isinstance(v, list))
+    versions = sorted(k for k, v in protocols.items() if v)
+    cipher_count = sum(len(v) for v in protocols.values() if isinstance(v, list))
 
     present, missing = [], []
-    if isinstance(headers, dict):
-        for name, value in headers.items():
-            (present if value else missing).append(name)
+    for name, value in headers.items():
+        (present if value else missing).append(name)
 
     summary = {
         "host": row.get("host"),
@@ -101,12 +99,11 @@ def _summarise_host_data(host_data):
     return json.dumps(prune(summary), default=str)
 
 
-def _ask_ollama(prompt):
-    """Send one prompt to Ollama and return {success, response}.
+def _post_ollama(prompt, stream):
+    """POST to Ollama. Returns (response, error_text) - exactly one is set.
 
-    Errors are returned rather than raised: both callers put this straight into
-    a JSON response, and a model that is still pulling should read as a message
-    in the chat rather than a 500.
+    The request body and the failure modes are identical whether or not the
+    answer is streamed, so they live here rather than in both callers.
     """
     try:
         reply = requests.post(
@@ -115,36 +112,63 @@ def _ask_ollama(prompt):
                 "model": OLLAMA_MODEL,
                 "system": SYSTEM_PROMPT,
                 "prompt": prompt,
-                "stream": False,
+                "stream": stream,
                 # Without this the model is evicted after 5 idle minutes and the
                 # next question pays the reload again.
                 "keep_alive": OLLAMA_KEEP_ALIVE,
                 "options": {"num_predict": OLLAMA_MAX_TOKENS},
             },
             timeout=OLLAMA_TIMEOUT,
+            stream=stream,
         )
     except requests.exceptions.ConnectionError:
-        return {
-            "success": False,
-            "response": f"Cannot reach the local AI model at {OLLAMA_URL}. "
-                        "Check that the redflags-ollama container is running.",
-        }
+        return None, (f"Cannot reach the local AI model at {OLLAMA_URL}. "
+                      "Check that the redflags-ollama container is running.")
     except requests.exceptions.Timeout:
-        return {
-            "success": False,
-            "response": f"The local AI model did not answer within {OLLAMA_TIMEOUT}s. "
-                        "It may still be loading the model on first use.",
-        }
+        return None, (f"The local AI model did not answer within {OLLAMA_TIMEOUT}s. "
+                      "It may still be loading the model on first use.")
     except Exception as exc:  # noqa: BLE001 - surfaced to the caller as text
-        return {"success": False, "response": str(exc)}
+        return None, str(exc)
 
     if reply.status_code != 200:
-        return {
-            "success": False,
-            "response": f"The local AI model returned HTTP {reply.status_code}: {reply.text[:200]}",
-        }
+        return None, f"The local AI model returned HTTP {reply.status_code}: {reply.text[:200]}"
+    return reply, None
 
+
+def _ask_ollama(prompt):
+    """The whole answer in one piece. Errors are returned, not raised: both
+    callers put the result straight into a JSON response, and a model that is
+    still pulling should read as a message rather than a 500."""
+    reply, error = _post_ollama(prompt, stream=False)
+    if error:
+        return {"success": False, "response": error}
     return {"success": True, "response": reply.json().get("response", "").strip()}
+
+
+def _stream_ollama(prompt):
+    """Yield (ok, piece) as the model writes. Ollama emits one JSON object per
+    line when streaming; the caller turns each piece into a line of its own so
+    a browser can render tokens as they arrive."""
+    reply, error = _post_ollama(prompt, stream=True)
+    if error:
+        yield False, error
+        return
+
+    try:
+        for line in reply.iter_lines(decode_unicode=True):
+            if not line:
+                continue
+            try:
+                chunk = json.loads(line)
+            except ValueError:
+                continue
+            piece = chunk.get("response") or ""
+            if piece:
+                yield True, piece
+            if chunk.get("done"):
+                return
+    except requests.exceptions.RequestException as exc:
+        yield False, f"The answer was cut short: {exc}"
 
 
 def _ask_prompt(question, host_data):
@@ -160,6 +184,18 @@ def _ask_prompt(question, host_data):
 
 def get_ai_overview(question, host_data):
     return _ask_ollama(_ask_prompt(question, host_data))
+
+
+# Fields that are pure noise to a language model: the RSA modulus alone is a
+# 617-digit integer for a 2048-bit key, ~200 tokens of digits that cannot
+# inform an answer, and at ~18 tok/s of prompt evaluation that is real seconds.
+_PROMPT_NOISE = ("rsa_modulus_n", "rsa_modulus_e", "ai_analysis")
+
+
+def _trim(value):
+    if isinstance(value, dict):
+        return {k: v for k, v in value.items() if k not in _PROMPT_NOISE}
+    return value
 
 
 def analyze_with_ai(headers, cert, cipher, heartbleed):
@@ -180,73 +216,20 @@ def analyze_with_ai(headers, cert, cipher, heartbleed):
 
                     Here are the data collected from the server in json format:
                     - Certificate Info:
-                    {json.dumps(cert, default=str, indent=2)}
+                    {json.dumps(_trim(cert), default=str)}
 
                     - HTTP Headers:
-                    {json.dumps(headers, default=str, indent=2)}
+                    {json.dumps(_trim(headers), default=str)}
 
                     - TLS/SSL Cipher & Protocol Info:
-                    {json.dumps(cipher, default=str, indent=2)}
+                    {json.dumps(_trim(cipher), default=str)}
 
                     - Heartbleed Test Result:
-                    {json.dumps(heartbleed, default=str, indent=2)}
+                    {json.dumps(_trim(heartbleed), default=str)}
 
                     Provide only the objective security report based on the given data and do not include conversational phrases.
                     """
     return _ask_ollama(prompt)
-
-
-def _stream_ollama(prompt):
-    """Yield the answer as the model writes it.
-
-    Ollama emits one JSON object per line when stream is true. The caller turns
-    each yielded piece into a line of its own, so a browser can render tokens as
-    they arrive instead of staring at a spinner for a minute. Errors are yielded
-    as text rather than raised: the HTTP status is already sent by then.
-    """
-    try:
-        reply = requests.post(
-            f"{OLLAMA_URL}/api/generate",
-            json={
-                "model": OLLAMA_MODEL,
-                "system": SYSTEM_PROMPT,
-                "prompt": prompt,
-                "stream": True,
-                "keep_alive": OLLAMA_KEEP_ALIVE,
-                "options": {"num_predict": OLLAMA_MAX_TOKENS},
-            },
-            timeout=OLLAMA_TIMEOUT,
-            stream=True,
-        )
-    except requests.exceptions.ConnectionError:
-        yield False, f"Cannot reach the local AI model at {OLLAMA_URL}. Check that the redflags-ollama container is running."
-        return
-    except requests.exceptions.Timeout:
-        yield False, f"The local AI model did not answer within {OLLAMA_TIMEOUT}s."
-        return
-    except Exception as exc:  # noqa: BLE001 - surfaced to the caller as text
-        yield False, str(exc)
-        return
-
-    if reply.status_code != 200:
-        yield False, f"The local AI model returned HTTP {reply.status_code}: {reply.text[:200]}"
-        return
-
-    try:
-        for line in reply.iter_lines(decode_unicode=True):
-            if not line:
-                continue
-            try:
-                chunk = json.loads(line)
-            except ValueError:
-                continue
-            piece = chunk.get("response") or ""
-            if piece:
-                yield True, piece
-            if chunk.get("done"):
-                return
-    except requests.exceptions.RequestException as exc:
-        yield False, f"The answer was cut short: {exc}"
 
 
 def stream_ai_overview(question, host_data):
