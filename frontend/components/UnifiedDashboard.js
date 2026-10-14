@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import {
   isCompromised,
-  isExploitSuccessful,
+  isExploitedWithoutAccess,
   isHighRiskRank,
   isRealExploitPath,
 } from '@/utils/exploitSeverity'
@@ -171,8 +171,9 @@ export default function UnifiedDashboard() {
       // web scans as the only source the Critical figure was structurally
       // always 0. Exploitation results are where genuinely critical findings
       // come from, so they feed the same counters. The severity rules live in
-      // utils/exploitSeverity so the dashboard and the exploitation pages
-      // cannot drift apart on what "successful" means.
+      // utils/exploitSeverity, which is the one place new code should read
+      // them from; the four components/exploitation/* screens still inline
+      // their own denylist and have not been migrated.
       exploitScans.forEach(scan => {
         const logs = Array.isArray(scan.exploit_logs) ? scan.exploit_logs : []
         const owned = new Set()
@@ -180,7 +181,7 @@ export default function UnifiedDashboard() {
           if (isCompromised(log)) {
             vulnCounts.critical++
             owned.add(log.path)
-          } else if (isExploitSuccessful(log)) {
+          } else if (isExploitedWithoutAccess(log)) {
             vulnCounts.high++
             owned.add(log.path)
           }

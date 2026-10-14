@@ -140,8 +140,10 @@ def _ask_ollama(prompt):
     callers put the result straight into a JSON response, and a model that is
     still pulling should read as a message rather than a 500."""
     reply, error = _post_ollama(prompt, stream=False)
-    if error:
-        return {"success": False, "response": error}
+    if reply is None:
+        # Not `if error:` - str(exc) is "" for an exception raised without a
+        # message, and the falsy branch would reach reply.json() on None.
+        return {"success": False, "response": error or "The local AI model failed without a message."}
     return {"success": True, "response": reply.json().get("response", "").strip()}
 
 
@@ -150,8 +152,8 @@ def _stream_ollama(prompt):
     line when streaming; the caller turns each piece into a line of its own so
     a browser can render tokens as they arrive."""
     reply, error = _post_ollama(prompt, stream=True)
-    if error:
-        yield False, error
+    if reply is None:
+        yield False, error or "The local AI model failed without a message."
         return
 
     try:
