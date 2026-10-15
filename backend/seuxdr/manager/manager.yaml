@@ -4,7 +4,6 @@ mtls_server: "0.0.0.0"
 domain: "127.0.0.1"
 tls_port: 8443
 mtls_port: 8081
-frontend_port: 8080
 
 use_system_ca: false
 

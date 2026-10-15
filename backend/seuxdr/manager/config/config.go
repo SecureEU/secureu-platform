@@ -24,9 +24,8 @@ type Configuration struct {
 	DOMAIN        string
 	USE_SYSTEM_CA bool
 
-	TLS_PORT      int
-	MTLS_PORT     int
-	FRONTEND_PORT int
+	TLS_PORT  int
+	MTLS_PORT int
 
 	ENV                  string
 	LOG_DEPOSIT          string
@@ -344,10 +343,6 @@ func getConfig() Configuration {
 	if configuration.MTLS_PORT == 0 {
 		configuration.MTLS_PORT = 8443
 	}
-	if configuration.FRONTEND_PORT == 0 {
-		configuration.FRONTEND_PORT = 8080
-	}
-
 	if configuration.CERTS.JWT.PRIVATE_KEY == "" {
 		configuration.CERTS.JWT.PRIVATE_KEY = "certs/jwt_private.key"
 	}

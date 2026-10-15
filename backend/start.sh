@@ -215,7 +215,6 @@ docker exec seuxdr-manager sh -c "
   sed -i '/IP_ADDRESSES/,/expiration_date/{s|\"[1-9][0-9]*\.[0-9]*\.[0-9]*\.[0-9]*\"|\"$LOCAL_IP\"|g}' /seuxdr/manager/manager.yaml
 " 2>/dev/null || true
 sed -i "s|IP\.1 = .*|IP.1 = $LOCAL_IP|" "$SEUXDR_DIR/localhost.ext"
-sed -i "s|VITE_ROOT_URI=.*|VITE_ROOT_URI=https://$LOCAL_IP:8443|" "$SEUXDR_DIR/manager_front/.env"
 
 # If the mTLS server cert doesn't contain LOCAL_IP, delete it so the manager
 # regenerates it with the correct IP on next startup (avoids agent TLS errors).
