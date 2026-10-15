@@ -25,15 +25,30 @@ func TestOrganisationsRepository(t *testing.T) {
 
 	orgRepo := db.NewOrganisationsRepository(dbClient.DB)
 
+	// organisations.user_id is a foreign key to users(id) and the suite runs
+	// with foreign keys enabled, so an organisation needs a real owner. This
+	// mirrors production, where handlers/user_actions.go sets UserID from an
+	// existing user before calling Create.
+	userRepo := db.NewUserRepository(dbClient.DB)
+	owner := db.User{
+		FirstName: "Owner",
+		LastName:  "User",
+		Email:     "owner@example.com",
+		Password:  "not-a-real-hash",
+		Role:      "admin",
+	}
+	err = userRepo.Create(&owner)
+	assert.NoError(t, err)
+
 	t.Run("Create Organisation", func(t *testing.T) {
-		org := db.Organisation{Name: "Test Org", Code: "ORG123", ApiKey: "test-api-key"}
+		org := db.Organisation{Name: "Test Org", Code: "ORG123", ApiKey: "test-api-key", UserID: owner.ID}
 		err := orgRepo.Create(&org)
 		assert.NoError(t, err)
 		assert.NotZero(t, org.ID) // Ensure ID is set after creation
 	})
 
 	t.Run("Get By ID", func(t *testing.T) {
-		org := db.Organisation{Name: "Another Org", Code: "ORG456", ApiKey: "another-api-key"}
+		org := db.Organisation{Name: "Another Org", Code: "ORG456", ApiKey: "another-api-key", UserID: owner.ID}
 		err := orgRepo.Create(&org)
 		assert.NoError(t, err)
 
@@ -44,7 +59,7 @@ func TestOrganisationsRepository(t *testing.T) {
 	})
 
 	t.Run("Find By API Key", func(t *testing.T) {
-		org := db.Organisation{Name: "Org With API", Code: "ORG789", ApiKey: "api-key"}
+		org := db.Organisation{Name: "Org With API", Code: "ORG789", ApiKey: "api-key", UserID: owner.ID}
 		err := orgRepo.Create(&org)
 		assert.NoError(t, err)
 
@@ -54,7 +69,7 @@ func TestOrganisationsRepository(t *testing.T) {
 	})
 
 	t.Run("Update Organisation", func(t *testing.T) {
-		org := db.Organisation{Name: "Update Org", Code: "ORG000", ApiKey: "update-api-key"}
+		org := db.Organisation{Name: "Update Org", Code: "ORG000", ApiKey: "update-api-key", UserID: owner.ID}
 		err := orgRepo.Create(&org)
 		assert.NoError(t, err)
 
@@ -68,7 +83,7 @@ func TestOrganisationsRepository(t *testing.T) {
 	})
 
 	t.Run("Delete Organisation", func(t *testing.T) {
-		org := db.Organisation{Name: "Delete Org", Code: "ORG111", ApiKey: "delete-api-key"}
+		org := db.Organisation{Name: "Delete Org", Code: "ORG111", ApiKey: "delete-api-key", UserID: owner.ID}
 		err := orgRepo.Create(&org)
 		assert.NoError(t, err)
 

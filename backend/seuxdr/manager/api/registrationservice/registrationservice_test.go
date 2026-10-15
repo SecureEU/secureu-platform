@@ -100,6 +100,15 @@ func TestRegisterAgent(t *testing.T) {
 				Name:       agentName,
 				ApiKey:     apiKey,
 				LicenseKey: licenseKey,
+				// RegisterAgent sanitises the agent metadata; without it the
+				// payload is rejected with "invalid OS type" before any of the
+				// behaviour this scenario asserts is reached.
+				Metadata: helpers.AgentMetadata{
+					OS:           "linux",
+					OSVersion:    "Ubuntu 22.04",
+					Architecture: "amd64",
+					Distro:       "deb",
+				},
 			},
 		},
 		{
@@ -114,6 +123,12 @@ func TestRegisterAgent(t *testing.T) {
 				Name:       agentName,
 				ApiKey:     apiKey,
 				LicenseKey: licenseKey,
+				Metadata: helpers.AgentMetadata{
+					OS:           "linux",
+					OSVersion:    "Ubuntu 22.04",
+					Architecture: "amd64",
+					Distro:       "deb",
+				},
 			},
 			ErrorExpected: true,
 		},
@@ -129,6 +144,12 @@ func TestRegisterAgent(t *testing.T) {
 				Name:       agentName,
 				ApiKey:     apiKey,
 				LicenseKey: licenseKey,
+				Metadata: helpers.AgentMetadata{
+					OS:           "linux",
+					OSVersion:    "Ubuntu 22.04",
+					Architecture: "amd64",
+					Distro:       "deb",
+				},
 			},
 			ErrorExpected: true,
 		},
@@ -144,6 +165,12 @@ func TestRegisterAgent(t *testing.T) {
 				Name:       agentName,
 				ApiKey:     apiKey,
 				LicenseKey: licenseKey,
+				Metadata: helpers.AgentMetadata{
+					OS:           "linux",
+					OSVersion:    "Ubuntu 22.04",
+					Architecture: "amd64",
+					Distro:       "deb",
+				},
 			},
 			ErrorExpected: true,
 		},
@@ -163,6 +190,12 @@ func TestRegisterAgent(t *testing.T) {
 				Name:       agentName,
 				ApiKey:     apiKey,
 				LicenseKey: licenseKey,
+				Metadata: helpers.AgentMetadata{
+					OS:           "linux",
+					OSVersion:    "Ubuntu 22.04",
+					Architecture: "amd64",
+					Distro:       "deb",
+				},
 			},
 			ErrorExpected: true,
 		},
@@ -182,6 +215,12 @@ func TestRegisterAgent(t *testing.T) {
 				Name:       agentName,
 				ApiKey:     apiKey,
 				LicenseKey: licenseKey,
+				Metadata: helpers.AgentMetadata{
+					OS:           "linux",
+					OSVersion:    "Ubuntu 22.04",
+					Architecture: "amd64",
+					Distro:       "deb",
+				},
 			},
 			ErrorExpected: true,
 		},
@@ -201,6 +240,12 @@ func TestRegisterAgent(t *testing.T) {
 				Name:       agentName,
 				ApiKey:     apiKey,
 				LicenseKey: licenseKey,
+				Metadata: helpers.AgentMetadata{
+					OS:           "linux",
+					OSVersion:    "Ubuntu 22.04",
+					Architecture: "amd64",
+					Distro:       "deb",
+				},
 			},
 		},
 	}

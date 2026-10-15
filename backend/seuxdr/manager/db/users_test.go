@@ -20,7 +20,19 @@ func TestUserRepository(t *testing.T) {
 
 	orgRepo := db.NewOrganisationsRepository(dbClient.DB)
 	groupRepo := db.NewGroupRepository(dbClient.DB)
-	newOrg := db.Organisation{Name: "Clone Systems", Code: "CS", ApiKey: "HjGw7ISLn_3namBGewQe"}
+	// organisations.user_id is a FK to users(id) and this suite enables foreign
+	// keys, so the organisation needs a real owner first.
+	owner := db.User{
+		FirstName: "Owner",
+		LastName:  "User",
+		Email:     "owner@example.com",
+		Password:  "not-a-real-hash",
+		Role:      "admin",
+	}
+	err = userRepo.Create(&owner)
+	assert.Nil(t, err)
+
+	newOrg := db.Organisation{Name: "Clone Systems", Code: "CS", ApiKey: "HjGw7ISLn_3namBGewQe", UserID: owner.ID}
 
 	err = orgRepo.Create(&newOrg)
 	assert.Nil(t, err)
@@ -29,20 +41,15 @@ func TestUserRepository(t *testing.T) {
 	err = groupRepo.Create(&newGroup)
 	assert.Nil(t, err)
 
-	rolesRepo := db.NewRoleRepository(dbClient.DB)
-	role := db.Role{Name: "User", Description: "Has user priviledges"}
-	err = rolesRepo.Create(&role)
-	assert.Nil(t, err)
-
 	t.Run("Create User", func(t *testing.T) {
-		user := db.User{FirstName: "John", LastName: "Doe", Email: "john.doe@example.com", OrgID: &newOrg.ID}
+		user := db.User{FirstName: "John", LastName: "Doe", Email: "john.doe@example.com", OrgID: &newOrg.ID, Password: "not-a-real-hash", Role: "employee"}
 		err = userRepo.Create(&user)
 		assert.NoError(t, err)
 		assert.NotZero(t, user.ID) // Ensure ID is set after creation
 	})
 
 	t.Run("Get By ID", func(t *testing.T) {
-		user := db.User{FirstName: "Jane", LastName: "Doe", Email: "jane.doe@example.com", OrgID: &newOrg.ID}
+		user := db.User{FirstName: "Jane", LastName: "Doe", Email: "jane.doe@example.com", OrgID: &newOrg.ID, Password: "not-a-real-hash", Role: "employee"}
 		err = userRepo.Create(&user)
 		assert.NoError(t, err)
 
@@ -53,7 +60,7 @@ func TestUserRepository(t *testing.T) {
 	})
 
 	t.Run("Update User", func(t *testing.T) {
-		user := db.User{FirstName: "Alice", LastName: "Smith", Email: "alice.smith@example.com", OrgID: &newOrg.ID}
+		user := db.User{FirstName: "Alice", LastName: "Smith", Email: "alice.smith@example.com", OrgID: &newOrg.ID, Password: "not-a-real-hash", Role: "employee"}
 		err = userRepo.Create(&user)
 		assert.NoError(t, err)
 
@@ -67,7 +74,7 @@ func TestUserRepository(t *testing.T) {
 	})
 
 	t.Run("Delete User", func(t *testing.T) {
-		user := db.User{FirstName: "Bob", LastName: "Johnson", Email: "bob.johnson@example.com", OrgID: &newOrg.ID}
+		user := db.User{FirstName: "Bob", LastName: "Johnson", Email: "bob.johnson@example.com", OrgID: &newOrg.ID, Password: "not-a-real-hash", Role: "employee"}
 		err = userRepo.Create(&user)
 		assert.NoError(t, err)
 
