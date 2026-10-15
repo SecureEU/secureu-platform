@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"crypto/md5"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -32,20 +31,9 @@ func (offsStrg *OffsetStorage) GetFileMetadata() (FileMetadata, error) {
 		return metadata, fmt.Errorf("error converting string to int64: %v", err)
 	}
 
-	// Compute MD5 hash of the file
-	file, err := os.Open(offsStrg.LogFilePath)
-	if err != nil {
-		return metadata, err
-	}
-	defer file.Close()
-
-	hash := md5.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return metadata, err
-	}
 	metadata = FileMetadata{
 		Inode:   inode,
-		Hash:    md5.Sum(nil), // Compute and store the hash
+		Hash:    md5.Sum(nil), // always the empty-input digest; the field is never compared
 		Size:    fileInfo.Size(),
 		ModTime: fileInfo.ModTime().Unix(),
 		Path:    offsStrg.LogFilePath,

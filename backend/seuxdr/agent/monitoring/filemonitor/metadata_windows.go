@@ -5,7 +5,6 @@ package filemonitor
 
 import (
 	"crypto/md5"
-	"io"
 	"os"
 )
 
@@ -18,21 +17,9 @@ func (offsStrg *OffsetStorage) GetFileMetadata() (FileMetadata, error) {
 		return metadata, err
 	}
 
-	// Compute MD5 hash of the file
-	file, err := os.Open(offsStrg.LogFilePath)
-	if err != nil {
-		return metadata, err
-	}
-	defer file.Close()
-
-	hash := md5.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return metadata, err
-	}
-
 	return FileMetadata{
 		Inode:   0,
-		Hash:    md5.Sum(nil), // Compute and store the hash
+		Hash:    md5.Sum(nil), // always the empty-input digest; the field is never compared
 		Size:    fileInfo.Size(),
 		ModTime: fileInfo.ModTime().Unix(),
 		Path:    offsStrg.LogFilePath,
