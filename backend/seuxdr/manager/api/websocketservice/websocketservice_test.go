@@ -49,6 +49,10 @@ func TestWebsocketService(t *testing.T) {
 	mockAuthSvc := mocks.NewMockAgentAuthenticationService(mockCtrl)
 	mockAuthSvc.EXPECT().CheckHeaders(h1, h2).Times(1).Return(id, nil)
 	mockAuthSvc.EXPECT().PrepDecryption(int64(id)).Times(1).Return(nil)
+	// ProcessMessage routes a non-JSON (binary) payload through
+	// processEncryptedMessage, which decrypts first and only falls back to the
+	// legacy log path when the plaintext is not an ActiveResponseResult.
+	mockAuthSvc.EXPECT().DecryptPayload(id, message).Times(1).Return([]byte("not-a-command-result"), nil)
 	mockAuthSvc.EXPECT().GetDecryptedData(id, gomock.Any(), message).Times(1).Return(decryptedPayload, nil)
 
 	mockAuthSvc.EXPECT().CheckCredentials(int64(groupID), licenseKey, apiKey, agentUUID).Times(1).Return(nil)

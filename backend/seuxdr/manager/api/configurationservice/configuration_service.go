@@ -828,7 +828,12 @@ func (configSvc *configurationService) buildAndPackageExecutable(tempDir, output
 	case "darwin":
 		outputPath := filepath.Join(tempDir, outputFile)
 
-		err := configSvc.buildExecutable(filepath.Join("..", outputPath), filepath.Join(tempDir, "agent"), osFlag, clientSettings.Architecture)
+		// outputPath is already absolute (tempDir is made absolute above), so it
+		// is passed straight through, exactly as the windows and linux branches
+		// do. Prefixing ".." turned it back into a relative path that resolved
+		// under cmd.Dir, so the binary was written somewhere else and the
+		// os.ReadFile below failed with "no such file or directory".
+		err := configSvc.buildExecutable(outputPath, filepath.Join(tempDir, "agent"), osFlag, clientSettings.Architecture)
 		if err != nil {
 			return rawBinary, "", err
 		}

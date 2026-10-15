@@ -20,6 +20,12 @@ import (
 	"gorm.io/gorm"
 )
 
+// NOTE: run the manager suite with `go test -p 1 ./manager/...`.
+// Five test packages os.Chdir into manager/ and then address certs/ and
+// storage/ by relative path, so running packages in parallel makes them
+// delete each other's fixtures ("open certs/test_ca_crt.pem: no such file
+// or directory"). -p 1 serialises packages and the suite is green.
+
 // Each InitTestDb call gets its own sqlite file. The DSN uses cache=shared,
 // so a handle left open by a finished test keeps the old file alive in
 // sqlite's shared cache; reusing one fixed name then made every later write
