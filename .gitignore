@@ -47,3 +47,6 @@ backend/pentest/.env
 C:/*
 CLAUDE.md
 PLAYWRIGHT.md
+# Python bytecode
+__pycache__/
+*.pyc
