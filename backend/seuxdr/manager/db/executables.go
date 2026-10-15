@@ -1,3 +1,5 @@
+//go:generate mockgen -destination=../mocks/mock_executables.go -package=mocks -source=$GOFILE
+
 // Updated Executable model for single version approach
 
 package db

@@ -13,13 +13,37 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
-const testDB = "storage/test.db"
-const migrationsPath = "database/migrations"
+// Each InitTestDb call gets its own sqlite file. The DSN uses cache=shared,
+// so a handle left open by a finished test keeps the old file alive in
+// sqlite's shared cache; reusing one fixed name then made every later write
+// in the same package fail with "attempt to write a readonly database".
+var (
+	testDBMu   sync.Mutex
+	testDBPath string
+	testDBPool *gorm.DB
+)
+
+// migrationsPath must be absolute: `go test` runs each package with its own
+// directory as the working directory, so a relative path resolved against it
+// finds no migrations and every table is silently missing.
+var migrationsPath = filepath.Join(managerDir(), "database", "migrations")
+
+// managerDir returns .../backend/seuxdr/manager, derived from this file's own
+// location (manager/utils/dbutils.go) rather than the working directory.
+func managerDir() string {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		return "."
+	}
+	return filepath.Dir(filepath.Dir(thisFile))
+}
 
 func InitTestDb(fKeysEnabled bool) (db.DBClient, error) {
 	var client db.DBClient
@@ -28,17 +52,38 @@ func InitTestDb(fKeysEnabled bool) (db.DBClient, error) {
 		return client, err
 	}
 
-	if client, err = db.NewDBClient(testDB, migrationsPath, fKeysEnabled); err != nil {
+	path := filepath.Join("storage", "test-"+uuid.NewString()+".db")
+	if client, err = db.NewDBClient(path, migrationsPath, fKeysEnabled); err != nil {
 		return client, err
 	}
+
+	testDBMu.Lock()
+	testDBPath, testDBPool = path, client.DB
+	testDBMu.Unlock()
 
 	return client, nil
 }
 
 func RemoveTestDb() {
-	e := os.Remove(testDB)
-	if e != nil {
-		log.Fatal(e)
+	testDBMu.Lock()
+	path, pool := testDBPath, testDBPool
+	testDBPath, testDBPool = "", nil
+	testDBMu.Unlock()
+
+	// Close before unlinking, or the shared cache keeps serving the old file.
+	if pool != nil {
+		if sqlDB, err := pool.DB(); err == nil {
+			sqlDB.Close()
+		}
+	}
+
+	// Best effort: a test that failed before InitTestDb leaves no file behind,
+	// and killing the test binary over that hides the real failure.
+	if path == "" {
+		return
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		log.Printf("could not remove %s: %v", path, err)
 	}
 }
 

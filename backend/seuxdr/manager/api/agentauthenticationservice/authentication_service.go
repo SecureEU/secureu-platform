@@ -1,3 +1,5 @@
+//go:generate mockgen -destination=../../mocks/mock_agentauthenticationservice.go -package=mocks -source=$GOFILE
+
 package agentauthenticationservice
 
 import (
