@@ -6,7 +6,11 @@
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test:unit": "node --test tests/*.test.mjs",
+    "test:e2e": "playwright test",
+    "test:e2e:hermetic": "playwright test tests/vsp.spec.js tests/sqs-charts.spec.js",
+    "test": "npm run test:unit && npm run test:e2e:hermetic"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

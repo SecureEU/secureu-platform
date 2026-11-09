@@ -1,5 +1,22 @@
 # SECUR-EU — what still needs testing
 
+> **STATUS 2026-11-09.** Most of this is now fixed. `./run-tests.sh` runs every
+> suite and prints what passed, what was skipped and why: currently **10 suites
+> pass**, with `anomaly-detection` and the full frontend e2e skipped because they
+> need live infrastructure. 385 tests exist where the repo previously had 38
+> Playwright specs and no Python tests at all.
+>
+> Fixed and committed: §1/§7d (overview arithmetic), §7a (SSL false-safe),
+> §7b (VSP fabricated 9.8), §7c (DTMAD device deletion), §9a (container reaper),
+> §9b (Red Flags fields), §9c (AD 12-hour timestamps, dtm-package field count,
+> DTM alert routing), §9d (dead config), plus SQS totals and the `.length` cards.
+>
+> **Still open:** §6 install/lifecycle (in progress), §8 the auth decision
+> (yours), §2's remaining services, and the items listed under "Still outstanding"
+> at the end.
+>
+> Section numbering below is unchanged so the commits stay traceable to it.
+
 Status: research in progress. Branch `simplify-backend`, 143 files uncommitted.
 Every claim below marked **[PROVEN]** was verified by reading the named file:line
 in this session. **[OPEN]** means reported but not yet investigated.
@@ -616,7 +633,7 @@ severe enough that testing around them is beside the point.
 **0. Settle the exposure question (§8c).** One read-only GET against prod. Every
 item below is re-prioritised by the answer. Needs your go-ahead.
 
-**1. The three false-negative bugs — a security product reporting "safe" when it
+**1. [DONE] The three false-negative bugs — a security product reporting "safe" when it
 is not.** These outrank everything because they mislead rather than merely
 miscount:
    - SSL checker always "Secure 100%" (§7a) — one endpoint's column names.
@@ -625,28 +642,28 @@ miscount:
    Each is a small fix plus a one-line Playwright test that aborts the route and
    asserts the badge.
 
-**2. DTMAD "Promote to known" deletes the device (§7c).** Silent data loss on a
+**2. [DONE] DTMAD "Promote to known" deletes the device (§7c).** Silent data loss on a
 button users press deliberately. One-line frontend fix.
 
 **3. Decide the auth posture (§8).** Not a test — a product decision, platform
 wide, and the largest single item here. `POST /api/agent/deactivate` alone is a
 remote fleet shutdown by integer enumeration. Then test it.
 
-**4. Golden-file parser tests for the overview (§1, §7d).** Fast, no infra, and
+**4. [DONE] Golden-file parser tests for the overview (§1, §7d).** Fast, no infra, and
 pins behaviour *before* we correct it. Read nmap's own
 `runstats.hosts.{@up,@down,@total}` instead of recomputing.
 
-**5. pytest suites for the five Python services (§2).** Protects ~1,200
+**5. [PARTIAL - sslchecker/vsp/sqs/redflags done, darkweb outstanding] pytest suites for the five Python services (§2).** Protects ~1,200
 live-verified fixes that currently have nothing holding them in place.
 
 **6. Fresh-install and restart test on a clean VM (§6).** A restart currently
 wipes the DTM database and `stop.sh` cannot stop the pentest stack.
 
-**7. Make the test suite runnable at all (§7).** No `test` script, no `webServer`,
+**7. [DONE for the runner; page coverage outstanding] Make the test suite runnable at all (§7).** No `test` script, no `webServer`,
 no CI. Then extend Playwright to the 11 uncovered functional pages, asserting
 displayed numbers against the API response rather than against screenshots.
 
-**8. Cross-service contract tests (§9).** Start with the two that lose data today:
+**8. [DONE for the two data-losing ones] Cross-service contract tests (§9).** Start with the two that lose data today:
 the container reaper (§9a) and the AD 12-hour timestamp (§9c). Then pin the
 pentest wire format (§9g) so a json tag can never silently rename a field the
 frontend reads.
