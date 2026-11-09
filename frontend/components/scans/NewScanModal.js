@@ -199,7 +199,11 @@ const NewScanModal = ({ onClose }) => {
           resetForm();
         }, 1500);
       } else {
-        setError(data.message || 'Failed to create scan');
+        // The pentest API reports validation failures as {"error": "..."},
+        // not {"message": ...}. Reading the wrong key turned every specific
+        // message ("port must be between 1 and 65535", "target is too long")
+        // into a generic "Failed to create scan".
+        setError(data.error || data.message || 'Failed to create scan');
       }
     } catch (err) {
       setError('An unexpected error occurred. Please try again.');

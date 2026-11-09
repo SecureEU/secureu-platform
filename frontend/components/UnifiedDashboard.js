@@ -54,6 +54,7 @@ import {
   Bar,
   Legend
 } from 'recharts'
+import { timeAgo } from '@/utils/scanDate'
 
 const PENTEST_API_URL = process.env.NEXT_PUBLIC_PENTEST_API_URL || 'http://localhost:3001'
 const SEUXDR_PROXY = '/api/seuxdr'
@@ -82,16 +83,6 @@ const getColorClass = (color) => {
     orange: 'bg-orange-50/70 text-orange-400'
   }
   return colors[color] || colors.blue
-}
-
-function timeAgo(dateStr) {
-  if (!dateStr) return ''
-  const date = new Date(dateStr.replace(/_/g, ':'))
-  const seconds = Math.floor((Date.now() - date.getTime()) / 1000)
-  if (seconds < 60) return 'just now'
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} hours ago`
-  return `${Math.floor(seconds / 86400)} days ago`
 }
 
 export default function UnifiedDashboard() {

@@ -6,6 +6,7 @@ import { Trash2, AlertCircle, Play, RefreshCw, Eye, ChevronLeft, ChevronRight } 
 import NewScanModal from './NewScanModal';
 import HostDetails from '../dashboard/HostDetails';
 import { useAuth } from '@/lib/auth';
+import { formatScanDate } from '@/utils/scanDate';
 
 // Badge Components
 const SeverityBadge = ({ count, level }) => {
@@ -44,31 +45,6 @@ const ActionButton = ({ scan, onStartScan }) => {
       {isFinished ? <RefreshCw className="w-4 h-4" /> : <Play className="w-4 h-4" />}
     </button>
   );
-};
-
-const formatScanDate = (dateString) => {
-  if (!dateString) return 'N/A';
-  
-  const formattedString = dateString
-    .replace('T', ' ')
-    .replace(/_/g, ':')
-    .replace(' ', 'T');
-    
-  try {
-    const date = new Date(formattedString);
-    return date.toLocaleString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: true
-    });
-  } catch (e) {
-    console.error('Date parsing error:', e);
-    return 'Invalid Date';
-  }
 };
 
 const Scans = () => {
