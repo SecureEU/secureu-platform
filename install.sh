@@ -124,7 +124,7 @@ info "[1/7] Installing system packages..."
 apt-get update -qq
 apt-get install -y -qq \
     apt-transport-https ca-certificates curl gnupg lsb-release \
-    git openssl unzip wget net-tools acl \
+    git openssl unzip wget net-tools acl ufw \
     python3 python3-xmltodict
 info "System packages installed"
 
@@ -338,6 +338,18 @@ else
     warn "Pentest scans will not work. Rebuild with: cd backend/pentest && go build -o bin/server ./server"
 fi
 
+# redflags/.env is no longer tracked (it shipped a hardcoded Postgres password).
+# Seed it from the template here as well as in start.sh, so a `docker compose -f
+# redflags/docker-compose.yml up` run straight after install — without going
+# through start.sh — still has the non-secret settings. The password itself
+# comes from .secrets.env as REDFLAGS_POSTGRES_PASSWORD.
+REDFLAGS_ENV="$BACKEND_DIR/redflags/.env"
+if [ ! -f "$REDFLAGS_ENV" ] && [ -f "$REDFLAGS_ENV.example" ]; then
+    cp "$REDFLAGS_ENV.example" "$REDFLAGS_ENV"
+    chown "$REAL_USER":"$REAL_USER" "$REDFLAGS_ENV" 2>/dev/null || true
+    info "Created $REDFLAGS_ENV from .env.example"
+fi
+
 # Pin RPATH in the pentest .env to this checkout (the committed value is
 # developer-specific and breaks nmap result import / ZAP volume mounting).
 PENTEST_ENV="$BACKEND_DIR/pentest/.env"
@@ -377,13 +389,42 @@ info "[7/7] Setting permissions..."
 chmod +x "$BACKEND_DIR/start.sh" "$BACKEND_DIR/stop.sh" "$BACKEND_DIR/cleanup-logs.sh" \
          "$BACKEND_DIR/gen-secrets.sh" "$BACKEND_DIR/harden-firewall.sh"
 
-# Passwordless sudo for the user (needed for pentest server)
+# Passwordless sudo, narrowed to the two commands that actually need it.
+# This used to be "NOPASSWD: ALL", i.e. unconditional passwordless root for the
+# dashboard user. The only privileged operations the platform performs are
+# launching the pentest Go server (raw sockets for nmap/metasploit) and killing
+# it again from stop.sh.
+#   SETENV: is required because start.sh runs `sudo -E` to pass RPATH through.
 if [ "$REAL_USER" != "root" ]; then
-    echo "$REAL_USER ALL=(ALL) NOPASSWD: ALL" > "/etc/sudoers.d/$REAL_USER"
-    chmod 0440 "/etc/sudoers.d/$REAL_USER"
+    SUDOERS_FILE="/etc/sudoers.d/$REAL_USER"
+    cat > "$SUDOERS_FILE.new" <<EOF
+# SECUR-EU — only the privileged operations the platform needs.
+# backend/start.sh launches the pentest server with: sudo -E <path>
+$REAL_USER ALL=(root) NOPASSWD: SETENV: $BACKEND_DIR/pentest/bin/server
+# backend/stop.sh stops it again with: sudo pkill -f bin/server
+$REAL_USER ALL=(root) NOPASSWD: /usr/bin/pkill -f bin/server
+EOF
+    chmod 0440 "$SUDOERS_FILE.new"
+    # Never install an unparseable sudoers file — a bad one locks out sudo.
+    if visudo -cf "$SUDOERS_FILE.new" >/dev/null; then
+        mv "$SUDOERS_FILE.new" "$SUDOERS_FILE"
+        info "Granted $REAL_USER passwordless sudo for the pentest server only"
+    else
+        rm -f "$SUDOERS_FILE.new"
+        error "Generated sudoers file failed visudo validation — not installed."
+    fi
     chown -R "$REAL_USER:$REAL_USER" "$INSTALL_DIR"
-    info "Granted passwordless sudo to $REAL_USER"
 fi
+
+# ──────────────────────────────────────────────
+# Log directory
+# ──────────────────────────────────────────────
+# DTM's rolling file appender writes /var/log/secureu/dtm.log
+# (dtmad/data-traffic-monitoring/.../application.properties). Nothing created
+# this directory, so the appender silently failed and cleanup-logs.sh's
+# retention pass over $SECUREU_LOG_DIR had nothing to find.
+install -d -o "$REAL_USER" -g "$REAL_USER" -m 0755 /var/log/secureu
+info "Created /var/log/secureu (owned by $REAL_USER)"
 
 # ──────────────────────────────────────────────
 # Create systemd services
@@ -481,6 +522,47 @@ chmod +x "$BACKEND_DIR/cleanup-logs.sh"
 systemctl daemon-reload
 systemctl enable secureu-backend secureu-frontend secureu-cleanup.timer
 systemctl start secureu-cleanup.timer
+
+# ──────────────────────────────────────────────
+# Host firewall (DNV VULN-18127-04-001)
+# ──────────────────────────────────────────────
+# harden-firewall.sh used to be chmod +x'd and never called by anything, so the
+# mitigation for the exposed host-networked listeners (Kafka 9092, Zookeeper
+# 2181, Logstash APIs 9600/9601) never applied. Apply it here by default.
+#
+#   SKIP_FIREWALL=1 ./install.sh   to leave the host firewall alone.
+#
+# If ufw is ALREADY active we do not touch it: harden-firewall.sh starts with
+# `ufw --force reset`, which would silently discard an operator's existing
+# policy. In that case print what it would do and let them decide.
+if [ "${SKIP_FIREWALL:-0}" = "1" ]; then
+    warn "SKIP_FIREWALL=1 — host firewall NOT configured."
+    warn "Kafka 9092, Zookeeper 2181 and the Logstash APIs 9600/9601 are host-networked"
+    warn "and therefore reachable on every interface. Apply later with:"
+    warn "  sudo $BACKEND_DIR/harden-firewall.sh --apply"
+elif ufw status 2>/dev/null | grep -q '^Status: active'; then
+    warn "ufw is already active — leaving the existing policy untouched."
+    warn "harden-firewall.sh begins with 'ufw --force reset' and would discard it."
+    warn "Review and apply manually if wanted:"
+    warn "  sudo $BACKEND_DIR/harden-firewall.sh            # dry run"
+    warn "  sudo $BACKEND_DIR/harden-firewall.sh --apply"
+    "$BACKEND_DIR/harden-firewall.sh" || true
+else
+    # Keep the port the current SSH session arrived on open, not just 22.
+    # SSH_CONNECTION only survives when install.sh is run as root directly
+    # (ssh root@host ./install.sh); sudo's env_reset strips it, so the usual
+    # `sudo ./install.sh` path falls through to the `ss` probe below.
+    FW_SSH_PORT=$(echo "${SSH_CONNECTION:-}" | awk '{print $4}')
+    [ -n "$FW_SSH_PORT" ] || FW_SSH_PORT=$(ss -lntp 2>/dev/null | awk '/sshd/{split($4,a,":"); print a[length(a)]; exit}')
+    [ -n "$FW_SSH_PORT" ] || FW_SSH_PORT=22
+    info "Applying host firewall (default deny inbound, SSH on ${FW_SSH_PORT})..."
+    if SSH_PORT="$FW_SSH_PORT" "$BACKEND_DIR/harden-firewall.sh" --apply; then
+        info "Host firewall applied"
+    else
+        warn "harden-firewall.sh failed — backend ports remain open on all interfaces."
+        warn "Re-run manually: sudo $BACKEND_DIR/harden-firewall.sh --apply"
+    fi
+fi
 
 echo ""
 echo "═══════════════════════════════════════════════════════════"

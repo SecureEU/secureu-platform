@@ -1,3 +1,12 @@
+# Container log rotation. Without this, /var/lib/docker/containers/*/*-json.log
+# grows without bound for every service here (cleanup-logs.sh does not touch
+# Docker's own logs) and is a recurring cause of a full disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
 
   postgres:
@@ -7,12 +16,21 @@ services:
     container_name: redflags-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # REDFLAGS_POSTGRES_PASSWORD, not POSTGRES_PASSWORD: that name is already
+      # taken by sphinx-postgres, and because backend/.secrets.env is sourced
+      # under `set -a` the sphinx value was exported — and compose prefers the
+      # shell environment over this stack's .env, so this database was silently
+      # initialised with the sphinx secret. Two unrelated services must not
+      # share one variable name. Comes from backend/.secrets.env via start.sh.
+      POSTGRES_PASSWORD: ${REDFLAGS_POSTGRES_PASSWORD:?REDFLAGS_POSTGRES_PASSWORD not set - run via backend/start.sh}
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - redflags_postgres_data:/var/lib/postgresql/data
     ports:
-      - "${POSTGRES_PORT}:5432"
+      # Loopback only. This used to publish on 0.0.0.0:5433 with the credentials
+      # that were hardcoded in the tracked .env. Nothing outside the host needs
+      # it: the API and detector reach it over redflags_network by name.
+      - "127.0.0.1:${POSTGRES_PORT}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 20s
@@ -21,6 +39,8 @@ services:
     networks:
       - redflags_network
     restart: unless-stopped
+    mem_limit: 1g
+    logging: *logging
 
   filebeat:
     build:
@@ -45,9 +65,13 @@ services:
     networks:
       - redflags_network
     restart: unless-stopped
+    mem_limit: 512m
+    logging: *logging
 
   ollama:
-    image: ollama/ollama:latest
+    # Pinned to the version this release was tested against. This container
+    # loads llama3.2 into memory, so it is also the one most worth capping.
+    image: ollama/ollama:0.40.3
     container_name: redflags-ollama
     ports:
       # Loopback only - this is an unauthenticated API, so it must not be
@@ -72,6 +96,9 @@ services:
     networks:
       - redflags_network
     restart: unless-stopped
+    mem_limit: 6g
+    cpus: 4.0
+    logging: *logging
 
   log_detector:
     build:
@@ -82,11 +109,23 @@ services:
       LOG_INPUT_PATH: ${LOG_INPUT_PATH}
       LOG_FILENAME: ${LOG_FILENAME}
       POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${REDFLAGS_POSTGRES_PASSWORD:?REDFLAGS_POSTGRES_PASSWORD not set - run via backend/start.sh}
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_HOST: ${POSTGRES_HOST}
       OLLAMA_HOST: ${OLLAMA_HOST}
       OLLAMA_PORT: 11434
+      # log_detector/config.py also reads these five. They were never passed, so
+      # the container silently ran on config.py's defaults, which happen to match
+      # .env today - a change to .env would have had no effect at all.
+      #
+      # The `:-` defaults are load-bearing: without them a key missing from .env
+      # expands to an empty string, and int("")/float("") raises at import, so
+      # the detector would crash-loop rather than fall back.
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:latest}
+      OLLAMA_TIMEOUT: ${OLLAMA_TIMEOUT:-60}
+      OLLAMA_TEMPERATURE: ${OLLAMA_TEMPERATURE:-0.1}
+      POLL_INTERVAL: ${POLL_INTERVAL:-10}
+      RATE_LIMIT_DELAY: ${RATE_LIMIT_DELAY:-1.0}
     volumes:
       - redflags_aggregated_logs:/aggregated_logs:ro
     depends_on:
@@ -97,6 +136,8 @@ services:
     networks:
       - redflags_network
     restart: unless-stopped
+    mem_limit: 1g
+    logging: *logging
 
   api:
     build:
@@ -108,7 +149,7 @@ services:
       API_HOST: ${API_HOST}
       LOG_INPUT_PATH: ${LOG_INPUT_PATH}
       POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${REDFLAGS_POSTGRES_PASSWORD:?REDFLAGS_POSTGRES_PASSWORD not set - run via backend/start.sh}
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_HOST: ${POSTGRES_HOST}
       POSTGRES_PORT: 5432
@@ -122,6 +163,8 @@ services:
     networks:
       - redflags_network
     restart: unless-stopped
+    mem_limit: 1g
+    logging: *logging
 
 volumes:
   redflags_shared_logs:

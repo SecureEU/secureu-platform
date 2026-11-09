@@ -1,3 +1,12 @@
+# Container log rotation. Without this, /var/lib/docker/containers/*/*-json.log
+# grows without bound for every service here (cleanup-logs.sh does not touch
+# Docker's own logs) and is a recurring cause of a full disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   vsp-backend:
     build: .
@@ -5,3 +14,5 @@ services:
     ports:
       - "5002:5002"
     restart: unless-stopped
+    mem_limit: 2g
+    logging: *logging

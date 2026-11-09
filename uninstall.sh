@@ -51,6 +51,28 @@ fi
 
 REAL_USER="${SUDO_USER:-$USER}"
 
+# pentest/docker_compose.yaml uses mandatory interpolation
+# (${MONGO_PASSWORD:?...}, ${MSF_DB_PASSWORD:?...}), and compose resolves the
+# whole project model for every subcommand, `down` included. With these unset it
+# aborted before removing anything, and the `|| true` below hid it — so
+# `pentest_mongo-data` survived the uninstall and poisoned the next install:
+# gen-secrets.sh mints a new MONGO_PASSWORD, but MONGO_INITDB_ROOT_PASSWORD is
+# only honoured on an empty data directory, so dashboard login failed forever
+# after a reinstall. Read the file directly rather than sourcing
+# gen-secrets.sh, which would *create* a secrets file we are about to delete.
+if [ -f "$BACKEND_DIR/.secrets.env" ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . "$BACKEND_DIR/.secrets.env"
+    set +a
+fi
+export MONGO_PASSWORD="${MONGO_PASSWORD:-unset-for-teardown}"
+export MSF_DB_PASSWORD="${MSF_DB_PASSWORD:-unset-for-teardown}"
+export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-unset-for-teardown}"
+export REDFLAGS_POSTGRES_PASSWORD="${REDFLAGS_POSTGRES_PASSWORD:-unset-for-teardown}"
+
+TEARDOWN_FAILED=()
+
 echo ""
 echo "═══════════════════════════════════════════════════════════"
 echo "  SECUR-EU Platform Uninstaller"
@@ -104,8 +126,15 @@ for compose_file in \
     "$BACKEND_DIR/dtmad/monitoring/docker-compose.yml"
 do
     if [ -f "$compose_file" ]; then
-        docker compose -f "$compose_file" down -v --remove-orphans 2>/dev/null \
-            && info "Down: $(basename "$(dirname "$compose_file")")" || true
+        name="$(basename "$(dirname "$compose_file")")"
+        # No 2>/dev/null and no `|| true`: a teardown step that fails must say
+        # so, because what it leaves behind breaks the next install.
+        if docker compose -f "$compose_file" down -v --remove-orphans; then
+            info "Down: $name"
+        else
+            warn "FAILED to tear down $name ($compose_file)"
+            TEARDOWN_FAILED+=("$name")
+        fi
     fi
 done
 
@@ -114,8 +143,35 @@ done
 # ─────────────────────────────────────────────
 step "Removing infrastructure containers..."
 for container in kafka-dtm zookeeper-dtm sphinx-postgres metavas-postgres; do
-    docker stop "$container" 2>/dev/null || true
-    docker rm -v "$container" 2>/dev/null && info "Removed $container" || true
+    if docker ps -a --format '{{.Names}}' | grep -q "^${container}\$"; then
+        docker stop "$container" >/dev/null 2>&1 || true
+        if docker rm -v "$container" >/dev/null; then
+            info "Removed $container"
+        else
+            warn "FAILED to remove $container"
+            TEARDOWN_FAILED+=("$container")
+        fi
+    fi
+done
+
+# ─────────────────────────────────────────────
+# 4b. Named volumes created outside compose
+# ─────────────────────────────────────────────
+# `docker rm -v` below only discards ANONYMOUS volumes, so the named volumes
+# start.sh creates for the infrastructure containers would otherwise survive an
+# uninstall — and a stale sphinx-pgdata is the same class of bug as a stale
+# mongo-data: the next install mints a fresh POSTGRES_PASSWORD, Postgres ignores
+# it on a non-empty data directory, and DTM/AD can never authenticate.
+step "Removing infrastructure volumes..."
+for volume in sphinx-pgdata kafka-dtm-data zookeeper-dtm-data zookeeper-dtm-log metavas-pgdata; do
+    if docker volume inspect "$volume" >/dev/null 2>&1; then
+        if docker volume rm "$volume" >/dev/null; then
+            info "Removed volume $volume"
+        else
+            warn "FAILED to remove volume $volume (is a container still using it?)"
+            TEARDOWN_FAILED+=("volume:$volume")
+        fi
+    fi
 done
 
 # ─────────────────────────────────────────────
@@ -174,8 +230,39 @@ if [ "$REMOVE_JAVA" -eq 1 ]; then
     info "Java removed"
 fi
 
+# ─────────────────────────────────────────────
+# 10. Verify, then report
+# ─────────────────────────────────────────────
+# Every release before this one left pentest_mongo-data behind (see above), so
+# check for it by name rather than assume.
+LEFTOVER=$(docker volume ls -q 2>/dev/null | grep -E '^(pentest_|redflags_|sqs_|seuxdr_|sslchecker_|monitoring_)' || true)
+if [ -n "$LEFTOVER" ]; then
+    warn "Platform volumes still present after teardown:"
+    echo "$LEFTOVER" | sed 's/^/        /'
+    warn "A leftover pentest_mongo-data makes the NEXT install's dashboard login fail."
+    warn "Remove with: docker volume rm $(echo "$LEFTOVER" | tr '\n' ' ')"
+    TEARDOWN_FAILED+=("leftover-volumes")
+fi
+
+# Releases before this one gave sphinx-postgres/kafka/zookeeper a fresh
+# ANONYMOUS volume on every start, so a long-lived host has one orphan per
+# restart. They are not removed automatically because nothing here can tell
+# them apart from an unrelated project's dangling volume.
+DANGLING=$(docker volume ls -qf dangling=true 2>/dev/null | wc -l)
+if [ "${DANGLING:-0}" -gt 0 ]; then
+    warn "$DANGLING dangling Docker volume(s) remain (orphaned Postgres data from"
+    warn "pre-named-volume releases). Review and reclaim with: docker volume prune"
+fi
+
 echo ""
 echo "═══════════════════════════════════════════════════════════"
+if [ "${#TEARDOWN_FAILED[@]}" -gt 0 ]; then
+    echo -e "  ${YELLOW}SECUR-EU Platform uninstalled WITH ERRORS${NC}"
+    echo "  Unresolved: ${TEARDOWN_FAILED[*]}"
+    echo "═══════════════════════════════════════════════════════════"
+    echo ""
+    exit 1
+fi
 echo -e "  ${GREEN}SECUR-EU Platform uninstalled successfully${NC}"
 echo "═══════════════════════════════════════════════════════════"
 echo ""
