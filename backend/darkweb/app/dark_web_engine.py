@@ -32,7 +32,10 @@ class DarkWebSearch:
         self.field_delimiter = field_delimiter
         self.mp_units = mp_units
         self.continuous_write = continuous_write
-        self.timeout = timeout 
+        self.timeout = timeout
+        # None when the run completed. Set to a reason string when it did not,
+        # so an empty result set can be told apart from a failed search.
+        self.error = None
         self.start_time = datetime.datetime.now()
         self.stop_time = None
         self.parser_args = parser_args
@@ -101,9 +104,20 @@ class DarkWebSearch:
                     for item in sublist
                 ]
             except multiprocessing.TimeoutError:
-                print(f"Search timed out after {self.timeout} seconds; no engine results collected.")
+                # Record it, do not just print it. starmap_async(...).get() is
+                # all-or-nothing, so a timeout means NOTHING was searched - and
+                # an empty self.results is indistinguishable from "searched
+                # everything, found no leaks". On a credential-leak check that
+                # difference is the whole point: the caller was being shown a
+                # green "no leaks found" for a search that never ran.
+                self.error = (
+                    f"Search timed out after {self.timeout} seconds; "
+                    "no engine returned any results."
+                )
+                print(self.error)
             except Exception as e:
-                print(f"Error during multiprocessing: {e}")
+                self.error = f"Search failed before any engine returned results: {e}"
+                print(self.error)
             finally:
                 self.stop_time = datetime.datetime.now()
                 pool.terminate()

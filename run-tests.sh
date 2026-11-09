@@ -40,6 +40,7 @@ run "sslchecker (pytest)" "backend/sslchecker" python3 -m pytest tests/ -q
 run "vsp (pytest)"        "backend/vsp"        python3 -m pytest -q
 run "sqs (pytest)"        "backend/sqs"        python3 -m pytest tests/ -q
 run "redflags (pytest)"   "backend/redflags/api" python3 -m pytest tests/ -q
+run "darkweb (pytest)"    "backend/darkweb"    python3 -m pytest tests/ -q
 
 # --- Java -----------------------------------------------------------------
 # sphinx-common MUST be installed first. Without it both modules compile against

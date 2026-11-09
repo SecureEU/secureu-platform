@@ -12,6 +12,7 @@ from typing import List, Optional
 import uvicorn
 from app.darkweb_search_service import (  # Importing search function from api.py
     EnginesUnavailable,
+    SearchIncomplete,
     search_keyword,
     start_tor,
 )
@@ -73,6 +74,11 @@ def search(
         )
         return result  # Return the response from darkweb_search_service
     except EnginesUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except SearchIncomplete as e:
+        # 503, not 200-with-[]: the engines answered but the search did not
+        # finish, so we do not know whether the keyword leaked.
+        logger.warning("Dark web search incomplete for keyword %r: %s", keyword, e)
         raise HTTPException(status_code=503, detail=str(e))
     except ValueError as e:
         # InvalidSearchRequest and the engine selection errors are both ValueErrors

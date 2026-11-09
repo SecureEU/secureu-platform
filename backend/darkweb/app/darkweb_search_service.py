@@ -43,6 +43,15 @@ class InvalidSearchRequest(ValueError):
     """Raised when the caller supplied input this service cannot act on."""
 
 
+class SearchIncomplete(RuntimeError):
+    """The engines were reachable but the search did not complete.
+
+    Raised so a timed-out or crashed search cannot be returned as HTTP 200 with
+    an empty result list, which the dashboard renders as a green "No leaked
+    credentials found" - a false negative on a credential-leak check.
+    """
+
+
 class EnginesUnavailable(RuntimeError):
     """Raised when no configured search engine could be reached."""
 
@@ -201,6 +210,12 @@ def search_keyword(keyword, engines=None, exclude=None, mp_units=2, proxy="local
     new_search = d_eng.DarkWebSearch(args, args.search, up_engines, args.mp_units)
     timing_results["search_engine_init"] = time.time() - start_time
     #print(f"Time taken for search_engine_init: {timing_results['search_engine_init']:.4f} seconds")
+
+    # A search that never ran must not be reported as a search that found
+    # nothing. DarkWebSearch.run() records why it gave up instead of leaving an
+    # empty result set behind.
+    if getattr(new_search, "error", None):
+        raise SearchIncomplete(new_search.error)
 
     # Run search function
     start_time = time.time()
