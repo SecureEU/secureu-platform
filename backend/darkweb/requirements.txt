@@ -6,8 +6,8 @@ uvicorn==0.34.0
 requests==2.33.0
 beautifulsoup4==4.12.2
 html5lib==1.1
-soupsieve==2.5
-urllib3==2.7.0
+soupsieve==2.9.0
+urllib3==2.8.0
 PySocks==1.7.1
 
 # Progress bars and CLI enhancements

@@ -32,7 +32,10 @@ def get_certificate_details(hostname, port):
     context.verify_mode = ssl.CERT_NONE
 
     try:
-        sock = socket.create_connection((hostname, port))
+        # Without a timeout a host that accepts the connection and then never
+        # completes the handshake holds the worker thread indefinitely; the
+        # wrapped socket inherits this deadline.
+        sock = socket.create_connection((hostname, port), timeout=5)
         ssl_socket = context.wrap_socket(sock, server_hostname=hostname)
         bin_cert = ssl_socket.getpeercert(True)
         cert = x509.load_der_x509_certificate(bin_cert, default_backend())

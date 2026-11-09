@@ -38,12 +38,18 @@ type CommunicationService struct {
 	tlsConfig           *tls.Config
 	logSocketConnection *websocket.Conn
 	logSocketURL        url.URL
-	SocketMutex         sync.Mutex // Add mutex for socket connection
-	isSocketConnected   bool
-	isReconnecting      bool
-	AuthConfig          *storage.AgentInfo
-	EmbeddedFiles       *embed.FS
-	logger              logging.EULogger
+	SocketMutex         sync.Mutex // guards reconnection (held across the dial)
+	// writeMutex serialises websocket writes only. It is deliberately separate
+	// from SocketMutex: ReconnectWS holds SocketMutex across a dial that can
+	// block for minutes, and a writer waiting on that would stall LogListen -
+	// gorilla/websocket allows Close to be called concurrently with Write, so
+	// the two locks do not need to be the same one.
+	writeMutex        sync.Mutex
+	isSocketConnected bool
+	isReconnecting    bool
+	AuthConfig        *storage.AgentInfo
+	EmbeddedFiles     *embed.FS
+	logger            logging.EULogger
 }
 
 type jsonResponse struct {
@@ -114,14 +120,14 @@ func (commSvc *CommunicationService) SendKeepAlive(currentVersion string) (*help
 		})
 		return nil, fmt.Errorf("AuthConfig is nil")
 	}
-	
+
 	if commSvc.AuthConfig.Info.AgentUUID == "" {
 		commSvc.logger.LogWithContext(logrus.ErrorLevel, "CRITICAL: AgentUUID is empty in SendKeepAlive", logrus.Fields{
 			"currentVersion": currentVersion,
 		})
 		return nil, fmt.Errorf("AgentUUID is empty")
 	}
-	
+
 	commSvc.logger.LogWithContext(logrus.InfoLevel, "Starting SendKeepAlive request", logrus.Fields{
 		"currentVersion": currentVersion,
 		"agentUUID":      commSvc.AuthConfig.Info.AgentUUID,
@@ -130,7 +136,7 @@ func (commSvc *CommunicationService) SendKeepAlive(currentVersion string) (*help
 
 	// Prepare keep-alive payload
 	hostname, _ := os.Hostname()
-	
+
 	osVersion, err := helpers.GetOSVersion()
 	if err != nil {
 		// Log error but continue with empty OS version to avoid breaking keep-alive
@@ -172,8 +178,8 @@ func (commSvc *CommunicationService) SendKeepAlive(currentVersion string) (*help
 	// Create HTTP request
 	url := commSvc.ServerHost + keepAliveURI
 	commSvc.logger.LogWithContext(logrus.InfoLevel, "Creating HTTP request for keep-alive", logrus.Fields{
-		"url":         url,
-		"method":      "POST",
+		"url":          url,
+		"method":       "POST",
 		"payload_size": len(jsonData),
 	})
 
@@ -190,7 +196,7 @@ func (commSvc *CommunicationService) SendKeepAlive(currentVersion string) (*help
 
 	// Send request with retries
 	commSvc.logger.LogWithContext(logrus.InfoLevel, "Sending keep-alive HTTP request", logrus.Fields{
-		"url": url,
+		"url":    url,
 		"method": "POST",
 	})
 	resp, err := commSvc.doWithRetries(req, 3)
@@ -210,7 +216,7 @@ func (commSvc *CommunicationService) SendKeepAlive(currentVersion string) (*help
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		commSvc.logger.LogWithContext(logrus.ErrorLevel, "Keep-alive returned non-200 status", logrus.Fields{
-			"status_code": resp.StatusCode,
+			"status_code":   resp.StatusCode,
 			"response_body": string(body),
 		})
 		return nil, fmt.Errorf("keep-alive returned status %d: %s", resp.StatusCode, string(body))
@@ -322,12 +328,12 @@ func (commSvc *CommunicationService) CheckForUpdates(currentVersion string) (*he
 	commSvc.logger.LogWithContext(logrus.InfoLevel, "CheckForUpdates about to call SendKeepAlive", logrus.Fields{
 		"currentVersion": currentVersion,
 	})
-	
+
 	result, err := commSvc.SendKeepAlive(currentVersion)
-	
+
 	if err != nil {
 		commSvc.logger.LogWithContext(logrus.ErrorLevel, "SendKeepAlive returned error", logrus.Fields{
-			"error": err.Error(),
+			"error":          err.Error(),
 			"currentVersion": currentVersion,
 		})
 	} else {
@@ -335,7 +341,7 @@ func (commSvc *CommunicationService) CheckForUpdates(currentVersion string) (*he
 			"currentVersion": currentVersion,
 		})
 	}
-	
+
 	return result, err
 }
 
@@ -386,11 +392,11 @@ func (commSvc *CommunicationService) RegisterAgent(regPayload RegistrationPayloa
 
 func (commSvc *CommunicationService) doWithRetries(req *http.Request, maxRetries int) (*http.Response, error) {
 	commSvc.logger.LogWithContext(logrus.InfoLevel, "doWithRetries called", logrus.Fields{
-		"url": req.URL.String(),
-		"method": req.Method,
+		"url":        req.URL.String(),
+		"method":     req.Method,
 		"maxRetries": maxRetries,
 	})
-	
+
 	var (
 		retryAfter = time.Second * 0
 		resp       *http.Response
@@ -477,6 +483,15 @@ func (commSvc *CommunicationService) EstablishWSConnection() error {
 	if commSvc.logSocketURL.String() == "" {
 		return errors.New("missing socket URL")
 	}
+	if commSvc.AuthConfig == nil {
+		return errors.New("missing auth config")
+	}
+	if commSvc.AuthConfig.Info.AgentID <= 0 {
+		// Dialling with "ID 0" is refused by the manager on every attempt, so
+		// the retry loop below would spin for ever without ever delivering a
+		// log. Fail loudly instead.
+		return fmt.Errorf("agent is not registered (agent id %d); cannot open the log socket", commSvc.AuthConfig.Info.AgentID)
+	}
 	// Set headers
 	h := http.Header{}
 	h.Set("Content-Type", "application/octet-stream")
@@ -484,18 +499,48 @@ func (commSvc *CommunicationService) EstablishWSConnection() error {
 
 	// Configure WebSocket Dialer
 	dialer := websocket.Dialer{
-		TLSClientConfig: commSvc.tlsConfig,
+		TLSClientConfig:  commSvc.tlsConfig,
+		HandshakeTimeout: 30 * time.Second,
 	}
 
 	// Establish the WebSocket connection
-	commSvc.logSocketConnection, _, err = dialer.Dial(commSvc.logSocketURL.String(), h)
+	var resp *http.Response
+	commSvc.logSocketConnection, resp, err = dialer.Dial(commSvc.logSocketURL.String(), h)
 
-	for err != nil {
-		// Retry connection every 5 seconds if the initial connection fails
-		commSvc.logger.LogWithContext(logrus.InfoLevel, "Reconnecting...", logrus.Fields{})
-		time.Sleep(5 * time.Second)
-		commSvc.logSocketConnection, _, err = dialer.Dial(commSvc.logSocketURL.String(), h)
+	// The retry loop used to log a bare "Reconnecting..." and drop err on the
+	// floor. An agent whose handshake is refused - expired certificate, 404 on
+	// the log route, the manager answering "unauthorised" - then retried in
+	// silence for as long as the service ran, with nothing in agent.log saying
+	// why no alert ever arrived.
+	backoff := 5 * time.Second
+	const maxWSBackoff = 2 * time.Minute
+	for attempt := 1; err != nil; attempt++ {
+		fields := logrus.Fields{
+			"error":         err.Error(),
+			"url":           commSvc.logSocketURL.String(),
+			"attempt":       attempt,
+			"retry_in_secs": backoff.Seconds(),
+		}
+		if resp != nil {
+			fields["http_status"] = resp.StatusCode
+			resp.Body.Close()
+		}
+		commSvc.logger.LogWithContext(logrus.ErrorLevel, "Failed to open the log socket, retrying", fields)
+
+		time.Sleep(backoff)
+		if backoff < maxWSBackoff {
+			if backoff *= 2; backoff > maxWSBackoff {
+				backoff = maxWSBackoff
+			}
+		}
+		commSvc.logSocketConnection, resp, err = dialer.Dial(commSvc.logSocketURL.String(), h)
 	}
+	if resp != nil {
+		resp.Body.Close()
+	}
+	commSvc.logger.LogWithContext(logrus.InfoLevel, "Log socket established", logrus.Fields{
+		"url": commSvc.logSocketURL.String(),
+	})
 	commSvc.SetIsSocketConnected(true)
 	commSvc.SetIsReconnecting(false)
 
@@ -503,6 +548,9 @@ func (commSvc *CommunicationService) EstablishWSConnection() error {
 }
 
 func (commSvc *CommunicationService) CloseWSConnection() error {
+	if commSvc.logSocketConnection == nil {
+		return nil
+	}
 	return commSvc.logSocketConnection.Close()
 }
 
@@ -535,7 +583,20 @@ func (commSvc *CommunicationService) ReadActiveResponse() (int, []byte, error) {
 	return t, message, err
 }
 
-func (commSvc *CommunicationService) SendWSLog(logp LogPayload) error {
+// SendWSLog encrypts one log payload and writes it to the manager.
+//
+// The return value is named deliberately: the deferred recover below has to be
+// able to turn a panic into an error the caller sees. With an unnamed return a
+// recovered panic produced a nil error, so LogListen treated a frame that was
+// never written as delivered and deleted it from the pending-log table - the
+// log was lost with no trace. The old deferred function also called
+// err.Error() on a nil error, which panicked a second time inside the deferred
+// function and so was not recovered at all: that killed the agent process.
+func (commSvc *CommunicationService) SendWSLog(logp LogPayload) (err error) {
+	if commSvc.AuthConfig == nil {
+		return errors.New("missing auth config; unable to send message")
+	}
+
 	key, err := base64.StdEncoding.DecodeString(commSvc.AuthConfig.Info.AgentKey)
 	if err != nil {
 		return err
@@ -552,21 +613,30 @@ func (commSvc *CommunicationService) SendWSLog(logp LogPayload) error {
 		return err
 	}
 
-	// Defer a function to catch and handle any panic
+	// gorilla/websocket panics on a concurrent write to the same connection.
+	// Recover, report it as a failed send, and let the caller requeue.
 	defer func() {
 		if r := recover(); r != nil {
-			commSvc.logger.LogWithContext(logrus.ErrorLevel, fmt.Sprintf("Recovered from panic: %v", r), logrus.Fields{"error": err.Error()})
-			err = errors.New("socket connection is nil or closed; unable to send message")
-			commSvc.logger.LogWithContext(logrus.ErrorLevel, fmt.Sprintf("Read error: %v", err), logrus.Fields{"error": err.Error()})
+			err = fmt.Errorf("websocket write panicked: %v", r)
+			commSvc.logger.LogWithContext(logrus.ErrorLevel, "Recovered from panic while sending a log", logrus.Fields{
+				"recover": fmt.Sprintf("%v", r),
+			})
 		}
 	}()
+
+	// One writer at a time: gorilla/websocket panics on concurrent writes, and
+	// SendWSLog is reached from LogListen and from the queue drain.
+	commSvc.writeMutex.Lock()
+	defer commSvc.writeMutex.Unlock()
 
 	// if socket connection is lost, then we need to return error to store
 	if commSvc.logSocketConnection == nil {
 		return errors.New("missing socket connection")
 	}
 
-	commSvc.logSocketConnection.SetWriteDeadline(time.Now().UTC().Add(time.Second * 3))
+	if err := commSvc.logSocketConnection.SetWriteDeadline(time.Now().UTC().Add(time.Second * 3)); err != nil {
+		return fmt.Errorf("failed to set write deadline: %w", err)
+	}
 	err = commSvc.logSocketConnection.WriteMessage(websocket.BinaryMessage, encryptedData)
 
 	return err

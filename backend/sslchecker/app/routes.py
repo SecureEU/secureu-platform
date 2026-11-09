@@ -1,6 +1,9 @@
+import ipaddress
 import json
+import re
+import socket
 from flask import Blueprint
-from flask import Response, jsonify, request
+from flask import Response, current_app, jsonify, request
 from .db import insert_scan_result, get_scans, get_scan, get_latest_scans
 from app.services.certificate import get_certificate
 from app.services.headers import get_header
@@ -10,13 +13,137 @@ from app.services.heartbleed import check_heartbleed
 
 main_blueprint = Blueprint('main', __name__)
 
+# Every field below used to go straight to a socket, to sqlite or to nmap, so a
+# string where a number belonged came back as a 500 with the exception text in
+# it. Validation lives here, at the boundary, and the scanners keep taking the
+# arguments they always took.
+MAX_HOSTNAME_LENGTH = 253       # the longest legal DNS name
+MAX_QUESTION_LENGTH = 4000      # a question, not a document: this is the prompt
+MAX_SCAN_ID = 2 ** 63 - 1       # beyond this sqlite raises OverflowError
+
+# A hostname or an IP literal. The leading character must be alphanumeric, which
+# is what keeps a value like "-oN/tmp/x" out of nmap's option parser - the
+# hostname is passed to nmap as an argument, and nmap would read a leading dash
+# as a flag (-oN writes a file, --script runs arbitrary NSE).
+HOSTNAME_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._:-]*[A-Za-z0-9])?$")
+
+
+def _json_object():
+    """(body, error_response) - exactly one is set.
+
+    request.get_json() raises for a missing or non-JSON body, and returns None,
+    a list or a number for a body that is valid JSON but not an object; every
+    one of those reached .get() and produced a 500.
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return None, (jsonify({"error": "A JSON object body is required"}), 400)
+    return data, None
+
+
+def _clean_hostname(value):
+    """(hostname, error_message) - exactly one is set."""
+    if not isinstance(value, str):
+        return None, "hostname must be a string"
+
+    host = value.strip()
+    if not host:
+        return None, "hostname is required"
+    if len(host) > MAX_HOSTNAME_LENGTH:
+        return None, f"hostname must be at most {MAX_HOSTNAME_LENGTH} characters"
+    if not HOSTNAME_RE.match(host):
+        return None, "hostname must be a domain name or an IP address"
+
+    # Private ranges stay scannable on purpose: this is an on-premise scanner and
+    # internal assets are most of what it is pointed at. Loopback, link-local
+    # (which covers the 169.254.169.254 cloud metadata address) and 0.0.0.0 are
+    # not assets, they are the scanner reading itself and its own host.
+    if host.lower() == "localhost":
+        return None, "that address is not a scannable host"
+
+    # Checked on the resolved addresses rather than on the literal, because the
+    # resolver reads "127.1", "2130706433" and "0x7f000001" as 127.0.0.1 while
+    # ipaddress.ip_address rejects all three as malformed - a literal-only check
+    # let every one of them through to a scan of this container. The scanners
+    # resolve again when they connect, so a name whose answer changes in between
+    # is not covered.
+    try:
+        resolved = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        # Clearer than letting the scanners report that nothing answered.
+        return None, f"{host} does not resolve"
+    for info in resolved:
+        try:
+            address = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if address.is_loopback or address.is_link_local or address.is_unspecified:
+            return None, "that address is not a scannable host"
+
+    return host, None
+
+
+def _clean_port(value):
+    """(port, error_message). A missing port, or the null the frontend sends
+    when parseInt() returns NaN, means the HTTPS default."""
+    if value is None:
+        return 443, None
+    # bool is an int subclass, so True would otherwise pass as port 1.
+    if isinstance(value, bool):
+        return None, "port must be a number between 1 and 65535"
+    if isinstance(value, str):
+        value = value.strip()
+        if not value.isdigit():
+            return None, "port must be a number between 1 and 65535"
+        value = int(value)
+    if not isinstance(value, int) or not 1 <= value <= 65535:
+        return None, "port must be a number between 1 and 65535"
+    return value, None
+
+
+def _clean_scan_id(value, field="id"):
+    """(scan_id, error_message). The frontend sends String(host.id)."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None, f"{field} must be a number"
+    if isinstance(value, str):
+        value = value.strip()
+    try:
+        scan_id = int(value)
+    except (TypeError, ValueError):
+        return None, f"{field} must be a number"
+    if not 0 < scan_id <= MAX_SCAN_ID:
+        return None, f"{field} must be a positive number"
+    return scan_id, None
+
+
+def _clean_question(value):
+    """(question, error_message). The question becomes the model prompt, so an
+    unbounded one is an unbounded generation."""
+    if not isinstance(value, str):
+        return None, "question must be a string"
+    question = value.strip()
+    if not question:
+        return None, "question is required"
+    if len(question) > MAX_QUESTION_LENGTH:
+        return None, f"question must be at most {MAX_QUESTION_LENGTH} characters"
+    return question, None
+
 @main_blueprint.route('/api/scan', methods=['POST'])
 @main_blueprint.route('/api/check', methods=['POST'])
 def check_ssl():
-    data = request.get_json()
-    hostname = data.get('hostname')
-    port = int(data.get('port', 443))
-    generate_ai = data.get("generateAI")
+    data, error = _json_object()
+    if error:
+        return error
+
+    hostname, problem = _clean_hostname(data.get('hostname'))
+    if problem:
+        return jsonify({"error": problem}), 400
+
+    port, problem = _clean_port(data.get('port'))
+    if problem:
+        return jsonify({"error": problem}), 400
+
+    generate_ai = bool(data.get("generateAI"))
 
     try:
         headers = get_header(hostname, port)
@@ -35,7 +162,13 @@ def check_ssl():
             if "SSL" in headers_resp or "SSLv3" in cert_resp:
                 supports_sslv3 = True
             else:
-                return f"{headers_resp}, {cert_resp}", 500
+                # Nothing answered on that host and port. That is the target the
+                # caller asked for, not a fault in this service, so it is a 4xx -
+                # it used to be a 500 with the raw socket errors as the body.
+                return jsonify({
+                    "error": f"Could not scan {hostname}:{port}. The host did not "
+                             "answer on that port.",
+                }), 400
 
         ai_analysis_text = "No AI analysis was generated. Tick the AI checkbox in the scanner tab to request one."
         if generate_ai:
@@ -71,10 +204,12 @@ def check_ssl():
 
         return "", 204
 
-    except Exception as e:
-        print(e)
+    except Exception:
+        # str(e) used to be the response body, which handed the caller exception
+        # text from the scanners. The detail belongs in the container log.
+        current_app.logger.exception("Scan of %s:%s failed", hostname, port)
         return jsonify({
-            "error": str(e)
+            "error": "The scan failed unexpectedly. See the service log for details."
         }), 500
 
 
@@ -86,12 +221,15 @@ def get_all_scans():
 
 @main_blueprint.route("/api/host", methods=["POST"])
 def get_host_details():
-    data = request.get_json()
-    scan_id = data.get("id")
-    if not scan_id:
-        return jsonify({"error": "id is required"}), 400
+    data, error = _json_object()
+    if error:
+        return error
 
-    row = get_scan(int(scan_id))
+    scan_id, problem = _clean_scan_id(data.get("id"))
+    if problem:
+        return jsonify({"error": problem}), 400
+
+    row = get_scan(scan_id)
     if row is None:
         return jsonify({"error": "Scan not found"}), 404
 
@@ -101,6 +239,11 @@ def get_host_details():
         try:
             header_values = json.loads(row["header_values"]) if isinstance(row["header_values"], str) else row["header_values"]
         except (json.JSONDecodeError, TypeError):
+            header_values = {}
+        if not isinstance(header_values, dict):
+            # A scan whose header fetch failed stored the JSON text "null", which
+            # is truthy as a string and parses to None - and None.get() below was
+            # a 500 for every such host.
             header_values = {}
 
     # Parse protocols JSON
@@ -173,16 +316,19 @@ def get_latest():
 
 @main_blueprint.route("/api/ask", methods=['POST'])
 def get_ai_response():
-    data = request.get_json()
-    question = data.get('question')
-    scan_id = int(data.get('scan_id'))
+    data, error = _json_object()
+    if error:
+        return error
 
-    if scan_id is None:
-        return jsonify({
-            "error": "There was an error"
-        }), 500
+    question, problem = _clean_question(data.get('question'))
+    if problem:
+        return jsonify({"success": False, "response": problem}), 400
 
-    host_data = get_scan(int(scan_id))
+    scan_id, problem = _clean_scan_id(data.get('scan_id'), "scan_id")
+    if problem:
+        return jsonify({"success": False, "response": problem}), 400
+
+    host_data = get_scan(scan_id)
     if host_data is None:
         # Without this the model was handed "null" and duly answered that the
         # data was all empty, which reads as a scan result rather than a missing
@@ -202,16 +348,19 @@ def get_ai_response_stream():
     {"token": "..."} per piece, a final {"done": true} - which the browser reads
     incrementally. /api/ask stays for callers that just want the finished text.
     """
-    data = request.get_json(silent=True) or {}
-    question = data.get("question")
-    scan_id = data.get("scan_id")
-    if not question or scan_id is None:
-        return jsonify({"success": False, "response": "question and scan_id are required"}), 400
+    data, error = _json_object()
+    if error:
+        return error
 
-    try:
-        host_data = get_scan(int(scan_id))
-    except (TypeError, ValueError):
-        return jsonify({"success": False, "response": "scan_id must be a number"}), 400
+    question, problem = _clean_question(data.get("question"))
+    if problem:
+        return jsonify({"success": False, "response": problem}), 400
+
+    scan_id, problem = _clean_scan_id(data.get("scan_id"), "scan_id")
+    if problem:
+        return jsonify({"success": False, "response": problem}), 400
+
+    host_data = get_scan(scan_id)
     if host_data is None:
         return jsonify({"success": False, "response": "Scan not found"}), 404
 

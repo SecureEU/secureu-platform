@@ -314,3 +314,122 @@ func TestDecryptPayload(t *testing.T) {
 	}
 
 }
+
+// TestCheckHeadersRejectsBadAuthorization is the regression test for the
+// websocket upgrade accepting a request with no usable Authorization header.
+// GetAuthHeaderId used to answer (0, nil) for an absent or malformed header,
+// so CheckHeaders reported success and the caller carried on with agent id 0;
+// nothing refused the connection until, by luck, no agent row with id 0 was
+// found.
+func TestCheckHeadersRejectsBadAuthorization(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	mockLogger := mocks.NewMockEULogger(mockCtrl)
+	authSvc := agentauthenticationservice.NewAuthenticationService(
+		mocks.NewMockOrganisationsRepository(mockCtrl),
+		mocks.NewMockGroupRepository(mockCtrl),
+		mocks.NewMockAgentRepository(mockCtrl),
+		mocks.NewMockEncryptionService(mockCtrl),
+		mockLogger,
+	)
+
+	const octet = "application/octet-stream"
+
+	rejected := []struct {
+		name        string
+		contentType string
+		auth        string
+	}{
+		{"absent authorization", octet, ""},
+		{"ID with nothing after it", octet, "ID "},
+		{"ID without a space", octet, "ID"},
+		{"wrong scheme", octet, "Bearer 1"},
+		{"no scheme", octet, "1"},
+		{"non-numeric id", octet, "ID abc"},
+		{"path traversal id", octet, "ID ../../etc/passwd"},
+		{"zero id", octet, "ID 0"},
+		{"negative id", octet, "ID -1"},
+		{"overflowing id", octet, "ID 99999999999999999999"},
+		{"wrong content type", "application/json", "ID 1"},
+		{"absent content type", "", "ID 1"},
+	}
+
+	for _, tc := range rejected {
+		id, err := authSvc.CheckHeaders(tc.contentType, tc.auth)
+		assert.Error(t, err, tc.name)
+		assert.Zero(t, id, tc.name)
+	}
+
+	// The shape the agent actually sends must still work.
+	id, err := authSvc.CheckHeaders(octet, "ID 42")
+	assert.NoError(t, err)
+	assert.Equal(t, 42, id)
+}
+
+// TestCheckCredentialsRejectsAgentWithoutGroup is the regression test for the
+// nil dereference on agents.group_id, a nullable column. CheckCredentials used
+// to do `*agent.GroupID` unconditionally, which panicked inside the websocket
+// read loop.
+func TestCheckCredentialsRejectsAgentWithoutGroup(t *testing.T) {
+	dbClient, err := utils.InitTestDb(false)
+	defer utils.RemoveTestDb()
+	assert.Nil(t, err)
+
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+	mockLogger := mocks.NewMockEULogger(mockCtrl)
+	mockLogger.EXPECT().LogWithContext(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	org, group, _, err := utils.CreateOrgGroupAgent(dbClient.DB)
+	assert.Nil(t, err)
+
+	// An agent row with a NULL group_id.
+	orphan := db.Agent{Name: "orphan", AgentID: uuid.NewString(), IsActivated: 1}
+	assert.Nil(t, db.NewAgentRepository(dbClient.DB).Create(&orphan))
+
+	authSvc := agentauthenticationservice.NewAuthenticationService(
+		db.NewOrganisationsRepository(dbClient.DB),
+		db.NewGroupRepository(dbClient.DB),
+		db.NewAgentRepository(dbClient.DB),
+		mocks.NewMockEncryptionService(mockCtrl),
+		mockLogger,
+	)
+
+	assert.NotPanics(t, func() {
+		err := authSvc.CheckCredentials(group.ID, group.LicenseKey, org.ApiKey, orphan.AgentID)
+		assert.Error(t, err)
+	})
+}
+
+// TestCheckCredentialsRejectsUnknownKeys makes sure a lookup that finds
+// nothing is an error rather than a silent accept: the api-key and
+// license-key branches used to `return err`, which is nil when the
+// repository hands back an empty record without an error.
+func TestCheckCredentialsRejectsUnknownKeys(t *testing.T) {
+	dbClient, err := utils.InitTestDb(false)
+	defer utils.RemoveTestDb()
+	assert.Nil(t, err)
+
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+	mockLogger := mocks.NewMockEULogger(mockCtrl)
+	mockLogger.EXPECT().LogWithContext(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	org, group, agent, err := utils.CreateOrgGroupAgent(dbClient.DB)
+	assert.Nil(t, err)
+
+	authSvc := agentauthenticationservice.NewAuthenticationService(
+		db.NewOrganisationsRepository(dbClient.DB),
+		db.NewGroupRepository(dbClient.DB),
+		db.NewAgentRepository(dbClient.DB),
+		mocks.NewMockEncryptionService(mockCtrl),
+		mockLogger,
+	)
+
+	assert.Error(t, authSvc.CheckCredentials(group.ID, group.LicenseKey, "unknown-api-key", agent.AgentID), "unknown api key")
+	assert.Error(t, authSvc.CheckCredentials(group.ID, "unknown-license-key", org.ApiKey, agent.AgentID), "unknown license key")
+	assert.Error(t, authSvc.CheckCredentials(group.ID+1000, group.LicenseKey, org.ApiKey, agent.AgentID), "group id mismatch")
+	assert.Error(t, authSvc.CheckCredentials(group.ID, group.LicenseKey, org.ApiKey, "unknown-uuid"), "unknown agent")
+	assert.NoError(t, authSvc.CheckCredentials(group.ID, group.LicenseKey, org.ApiKey, agent.AgentID), "the real credentials must still pass")
+}

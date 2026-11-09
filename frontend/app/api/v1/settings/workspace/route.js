@@ -18,7 +18,13 @@ export async function GET() {
     const db = await getDb();
     const workspace = await db.collection('workspace').findOne({});
     if (!workspace) {
-      return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
+      // "No workspace yet" is a normal pre-setup state, not an error: it is what
+      // /api/v1/setup/status reports as needsSetup, and every caller here
+      // (components/Layout.js, app/page.js, app/settings/page.js) already treats
+      // the payload as optional display metadata via `res.ok ? json : null`.
+      // Returning 404 made Layout.js log a console error on every authenticated
+      // page view until setup was completed, which buries genuine 404s.
+      return NextResponse.json({ name: null, logo_url: null, createdAt: null });
     }
     return NextResponse.json({
       name: workspace.name,

@@ -17,6 +17,7 @@ import ro.simavi.sphinx.dtm.services.InstanceService;
 import ro.simavi.sphinx.dtm.services.MessagingSystemService;
 import ro.simavi.sphinx.dtm.services.ToolRemoteService;
 import ro.simavi.sphinx.dtm.util.NetworkHelper;
+import ro.simavi.sphinx.dtm.ws.ResourceNotFoundException;
 import ro.simavi.sphinx.model.event.DtmCmdEventModel;
 
 import java.util.*;
@@ -46,10 +47,24 @@ public class ToolRemoteServiceImpl implements ToolRemoteService {
     }
 
     private String getUrl(InstanceModel instanceModel, String method){
+        if (instanceModel==null){
+            throw new ResourceNotFoundException("instance not found");
+        }
+        if (!isReachable(instanceModel)){
+            throw new ResourceNotFoundException("instance " + instanceModel.getId() + " has no url configured");
+        }
         String baseUrl = instanceModel.getUrl();
         String contextPath  = environment.getProperty("server.servlet.context-path");
         String url = baseUrl + contextPath + "/" + method;
         return url;
+    }
+
+    private InstanceModel requireInstance(Long instanceId){
+        InstanceModel instanceModel = instanceService.getById(instanceId);
+        if (instanceModel==null){
+            throw ResourceNotFoundException.of("instance", instanceId);
+        }
+        return instanceModel;
     }
 
     private DtmCmdEntity getDtmCmdEntity(String url, String method, String instanceKey){
@@ -171,7 +186,7 @@ public class ToolRemoteServiceImpl implements ToolRemoteService {
 
     @Override
     public void executeAction(Long instanceId, String method){
-        InstanceModel instanceModel = instanceService.getById(instanceId);
+        InstanceModel instanceModel = requireInstance(instanceId);
         String url = getUrl(instanceModel, method);
 
         HttpEntity <String> entity = new HttpEntity<>(getHeaders());
@@ -199,18 +214,39 @@ public class ToolRemoteServiceImpl implements ToolRemoteService {
 
     @Override
     public Boolean isInstanceUp(InstanceModel instanceModel) {
+        // a reachability probe must answer false for a half-configured instance, not fail the
+        // whole /instance/all listing
+        if (!isReachable(instanceModel)){
+            return Boolean.FALSE;
+        }
         String url = getUrl(instanceModel, "/instance/up");
         return execute(url, instanceModel);
     }
 
+    /**
+     * True when the instance can be called at all. The cache/probe fan-outs below run over
+     * every stored instance, so one row without a url must not fail the whole request.
+     */
+    @Override
+    public boolean isReachable(InstanceModel instanceModel) {
+        return instanceModel!=null && instanceModel.getUrl()!=null
+                && !instanceModel.getUrl().trim().isEmpty();
+    }
+
     @Override
     public Boolean clearConfigCache(InstanceModel instanceModel) {
+        if (!isReachable(instanceModel)){
+            return Boolean.FALSE;
+        }
         String url = getUrl(instanceModel, "/instance/clearConfigCache");
         return execute(url, instanceModel);
     }
 
     @Override
     public Boolean clearCache(InstanceModel instanceModel, String controler) {
+        if (!isReachable(instanceModel)){
+            return Boolean.FALSE;
+        }
         String url = getUrl(instanceModel, "/"+controler+"/clearCache");
         return execute(url, instanceModel);
     }
@@ -263,14 +299,14 @@ public class ToolRemoteServiceImpl implements ToolRemoteService {
 
     @Override
     public ResponseModel startRealtimeProcess(Long instanceId, ProcessModel processModel, String tool) {
-        InstanceModel instanceModel = instanceService.getById(instanceId);
+        InstanceModel instanceModel = requireInstance(instanceId);
         String url = getUrl(instanceModel, "/tshark/realtime/start");
         return executeAction(instanceModel, processModel, url);
     }
 
     @Override
     public ProcessModel getProcess(Long instanceId, String name) {
-        InstanceModel instanceModel = instanceService.getById(instanceId);
+        InstanceModel instanceModel = requireInstance(instanceId);
         String url = getUrl(instanceModel, "/tshark/realtime/process");
 
         HttpEntity<String> entity = new HttpEntity<>(getHeaders());

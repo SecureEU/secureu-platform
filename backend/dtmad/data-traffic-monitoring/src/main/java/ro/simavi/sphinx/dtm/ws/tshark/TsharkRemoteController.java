@@ -46,7 +46,7 @@ public class TsharkRemoteController extends ToolRemoteController {
 
     @ApiIgnore
     @PostMapping("/process/update/{instanceId}")
-    private ResponseModel updateProcess(@PathVariable(name = "instanceId") Long instanceId, @RequestBody ProcessModel processModel,
+    private ResponseModel updateProcess(@PathVariable(name = "instanceId") Long instanceId, @RequestBody @Valid ProcessModel processModel,
                                         BindingResult bindingResult, Model model, Principal principal) {
         return toolRemoteService.updateProcess(instanceService.getById(instanceId),processModel, DtmTools.TSHARK.getName());
     }
@@ -68,6 +68,9 @@ public class TsharkRemoteController extends ToolRemoteController {
     public Boolean persist() {
         List<InstanceModel> instanceModels = instanceService.findAll();
         for(InstanceModel instanceModel: instanceModels){
+            if (!toolRemoteService.isReachable(instanceModel)){
+                continue;
+            }
             toolRemoteService.executeAction( instanceModel, getTool(),"persist");
         }
         return true;

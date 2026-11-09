@@ -148,6 +148,12 @@ def get_protocols(host, port):
         }
 
 def run_nmap_ssl_enum(host, port='443'):
+    # The route validates the hostname, but this is where it becomes an nmap
+    # argument: a leading dash would be parsed as a flag rather than a target,
+    # and nmap's flags include writing files (-oN) and running scripts
+    # (--script). There is no shell involved, so this is the only exposure.
+    if not isinstance(host, str) or host.startswith("-"):
+        return None
     try:
         result = subprocess.run(
             ["nmap", "--script", "ssl-enum-ciphers", "-p", str(port), host, "-oX", "-"],

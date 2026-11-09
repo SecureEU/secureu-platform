@@ -8,21 +8,28 @@ from log_parser import ParsedLog, LogParser
 class DrainAnalyzer:
     def __init__(self, config_file: str = "drain3.ini"):
         self.config_file = config_file
-        config = TemplateMinerConfig()
-        self.template_miner = TemplateMiner(config = config)
 
-        if os.path.exists(config_file):
-            config.load(config_file)
+    def _new_template_miner(self):
+        config = TemplateMinerConfig()
+
+        if os.path.exists(self.config_file):
+            config.load(self.config_file)
+
+        return TemplateMiner(config = config)
 
     def extract_templates(self, logs):
+        # One miner per call. A shared one accumulates every cluster it has ever
+        # seen (unbounded memory) and is mutated from several request threads at
+        # once, which mixes up the cluster ids two callers get back.
+        template_miner = self._new_template_miner()
         template_stats = {}
         parser = LogParser()
 
         for log_entry in logs:
-            raw_log = log_entry.get("raw_log_message", "")
+            raw_log = log_entry.get("raw_log_message") or ""
             parsed_message = parser.parse(raw_log)
             semantic_part = parsed_message.original_msg
-            result = self.template_miner.add_log_message(semantic_part)
+            result = template_miner.add_log_message(semantic_part)
 
             template_id = result["cluster_id"]
             if template_id not in template_stats:

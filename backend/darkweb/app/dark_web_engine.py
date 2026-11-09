@@ -1,9 +1,16 @@
 from utils.file_helpers import read_json, split_search
+import multiprocessing
 from multiprocessing import Pool, cpu_count, freeze_support
 from utils.scrap_engines import run_method
 import datetime
 import pathlib
 from collections import Counter
+import os
+
+
+# Hard bound on one search: a hostile or very slow engine can keep a worker
+# busy indefinitely, so the pool gets a deadline rather than 20 minutes.
+SEARCH_TIMEOUT = int(os.environ.get("DARKWEB_SEARCH_TIMEOUT", "600"))
 
 
 class DarkWebSearch:
@@ -13,7 +20,7 @@ class DarkWebSearch:
                  field_delimiter=",",
                  continuous_write=False, 
                 # available_csv_fields=None, 
-                 timeout=1200,
+                 timeout=SEARCH_TIMEOUT,
                  engines_path=f"{current_path}/utils/engines.json",
                  desktop_agents_path=f"{current_path}/utils/desktop_agents.json"):
         """
@@ -30,6 +37,8 @@ class DarkWebSearch:
         self.stop_time = None
         self.parser_args = parser_args
         self.parser_args.search = self.search
+        # Always defined: callers read `.results` even when the pool fails.
+        self.results = []
 
         # Load all available engines
         self.supported_engines = read_json(engines_path) 
@@ -86,12 +95,18 @@ class DarkWebSearch:
             try:
                 results = pool.starmap_async(run_method, func_args).get(timeout=self.timeout)
                 # Flatten results (since run_method might return lists)
-                self.results = [item for sublist in results for item in sublist]
+                self.results = [
+                    item
+                    for sublist in results if isinstance(sublist, list)
+                    for item in sublist
+                ]
+            except multiprocessing.TimeoutError:
+                print(f"Search timed out after {self.timeout} seconds; no engine results collected.")
             except Exception as e:
                 print(f"Error during multiprocessing: {e}")
             finally:
                 self.stop_time = datetime.datetime.now()
-        pool.terminate()
+                pool.terminate()
 
 
     def count_results(self):

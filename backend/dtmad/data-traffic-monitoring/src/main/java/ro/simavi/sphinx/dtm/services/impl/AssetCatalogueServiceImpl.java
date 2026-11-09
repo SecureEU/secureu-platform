@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import ro.simavi.sphinx.dtm.ws.ResourceNotFoundException;
 import ro.simavi.sphinx.dtm.entities.AssetCatalogueEntity;
 import ro.simavi.sphinx.dtm.jpa.repositories.AssetCatalogueRepository;
 import ro.simavi.sphinx.dtm.model.AssetModel;
@@ -67,6 +68,10 @@ public class AssetCatalogueServiceImpl implements AssetCatalogueService {
         //TypeId = 1 - assetCatalog
         //TypeId = 2 - assetDescovery
         AssetCatalogueEntity assetCatalogueEntity = toAssetCatalogueEntity(assetModel);
+        if (assetCatalogueEntity==null){
+            // toAssetCatalogueEntity() only maps addresses that are already in the catalogue
+            throw ResourceNotFoundException.of("asset", assetModel.getPhysicalAddress());
+        }
 
         if ((assetCatalogueEntity.getId() != null) && (assetCatalogueEntity.getTypeId() == 1)){
             Optional<AssetCatalogueEntity> assetCatalogueEntityOptional = assetCatalogueRepository.findById(assetCatalogueEntity.getId());

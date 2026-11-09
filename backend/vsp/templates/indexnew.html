@@ -23,6 +23,8 @@
         .high { background-color: #fd7e14; }
         .critical { background-color: #dc3545; }
 
+        .form-error { text-align: center; color: #dc3545; font-weight: bold; }
+
         select, input[type="number"] { width: 90%; padding: 6px; }
         .action-row { margin-top: 20px; text-align: center; }
     </style>
@@ -34,6 +36,10 @@
         <textarea name="description" rows="6" cols="80" placeholder="Enter vulnerability description...">{{ description }}</textarea><br><br>
         <button type="submit">Predict</button>
     </form>
+
+    {% if error %}
+        <p class="form-error">{{ error }}</p>
+    {% endif %}
 
     {% if results %}
         <form method="POST" action="{{ url_for('save') }}">

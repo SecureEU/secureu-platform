@@ -31,8 +31,36 @@ public class AdAlertServiceImpl implements AdAlertService {
 
     @Override
     public void collect(StixModelAlert stixModelAlert) {
+        if (!isWellFormed(stixModelAlert)) {
+            throw new IllegalArgumentException("alert does not carry the three STIX objects AD expects");
+        }
         this.persist(stixModelAlert);
 
+    }
+
+    /**
+     * toAlert() indexes objects 0..2 and walks details/algorithm without any checks, so a
+     * truncated or foreign message used to surface as a NullPointerException inside the Kafka
+     * listener. Everything it dereferences unconditionally is verified here first.
+     */
+    private boolean isWellFormed(StixModelAlert stixModelAlert) {
+        if (stixModelAlert==null || stixModelAlert.getObjects()==null
+                || stixModelAlert.getObjects().size() < 3) {
+            return false;
+        }
+        if (stixModelAlert.getObjects().get(0)==null
+                || stixModelAlert.getObjects().get(0).getCreated()==null
+                || stixModelAlert.getObjects().get(1)==null
+                || stixModelAlert.getObjects().get(2)==null) {
+            return false;
+        }
+        Object details = stixModelAlert.getObjects().get(1).getDetails();
+        if (details==null) {
+            return false;
+        }
+        return stixModelAlert.getObjects().get(1).getDetails().getProtocolFlowModel()!=null
+                && stixModelAlert.getObjects().get(1).getDetails().getAlgorithm()!=null
+                && stixModelAlert.getObjects().get(1).getDetails().getAlgorithm().getType()!=null;
     }
 
     private void persist(StixModelAlert stixModelAlert){

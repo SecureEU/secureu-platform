@@ -1,5 +1,7 @@
-import requests
+import multiprocessing
+import os
 import pathlib
+import re
 from utils.file_helpers import  read_json
 import argparse
 from multiprocessing import Pool, cpu_count, freeze_support
@@ -26,9 +28,31 @@ PROXY = {
     'https': 'socks5h://localhost:9050'
 }
 
+# These pages come from whatever the engines linked to, so they are fully
+# untrusted: bound how long we read and how much we keep in memory.
+REQUEST_TIMEOUT = (30, 60)  # (connect, read) seconds
+MAX_PAGE_BYTES = 2 * 1024 * 1024
+MAX_PAGE_TEXT_CHARS = 100_000
+MAX_CONTEXTS_PER_KEYWORD = 200
+# Hard bound on the whole keyword-analysis stage.
+ANALYSIS_TIMEOUT = int(os.environ.get("DARKWEB_ANALYSIS_TIMEOUT", "600"))
+WHITESPACE_PATTERN = re.compile(r'\s+')
+
 user_agents = user_agents_json.get("agents", [])
 
 #####  Functions ####
+def decode_body(body, declared_encoding):
+    """Decode a page body, falling back to UTF-8 when the remote lies about its charset."""
+    for encoding in (declared_encoding, 'utf-8'):
+        if not encoding:
+            continue
+        try:
+            return body.decode(encoding, errors='replace')
+        except (LookupError, TypeError):
+            continue
+    return body.decode('utf-8', errors='replace')
+
+
 # CLI Argument Parser
 def parser_all():
     parser = argparse.ArgumentParser(description="Dark Web Keyword Searcher")
@@ -55,7 +79,7 @@ def run(mp_units, func_args):
 
     with Pool(units) as p:
         try:
-            results_list = p.starmap(search_url, func_args)
+            results_list = p.starmap_async(search_url, func_args).get(timeout=ANALYSIS_TIMEOUT)
 
             #  Merge results properly
             for res in results_list:
@@ -64,10 +88,13 @@ def run(mp_units, func_args):
                 else:
                     print(f"Unexpected result type: {type(res)}, expected list. Skipping.")
 
+        except multiprocessing.TimeoutError:
+            print(f"❌ Keyword analysis timed out after {ANALYSIS_TIMEOUT} seconds.")
         except Exception as e:
             print(f"❌ Error in multiprocessing: {e}")
+        finally:
+            p.terminate()
 
-    p.terminate()
     return all_breaches  #  Return final structured JSON
 
 def search_url(result_entry, search, keyword_list):
@@ -101,15 +128,25 @@ def search_url(result_entry, search, keyword_list):
     
     retries = 1  # Retry mechanism
     for attempt in range(retries):
-        random_user_agent = random.choice(user_agents)
-        headers = {
-            "User-Agent": random_user_agent
-        }
+        headers = {}
+        if user_agents:
+            headers["User-Agent"] = random.choice(user_agents)
         try:
-            response = session.get(torurl, timeout=10)
+            response = session.get(torurl, timeout=REQUEST_TIMEOUT, headers=headers, stream=True)
             response.raise_for_status()
 
-            soup = BeautifulSoup(response.text, 'html.parser')
+            # Read at most MAX_PAGE_BYTES: a hostile host can otherwise stream
+            # until the container runs out of memory.
+            body = b""
+            for chunk in response.iter_content(chunk_size=65536):
+                body += chunk
+                if len(body) >= MAX_PAGE_BYTES:
+                    print(f"⚠️ {torurl} exceeded {MAX_PAGE_BYTES} bytes, truncating.")
+                    break
+            response.close()
+            html = decode_body(body, response.encoding)
+
+            soup = BeautifulSoup(html, 'html.parser')
             
             # Remove all script and style elements and their contents
             # for script_or_style in soup(["script", "style"]):
@@ -143,8 +180,9 @@ def search_url(result_entry, search, keyword_list):
             page_text = soup.get_text(separator=' ')
             
             # Clean up the text by normalizing whitespace
-            import re
-            page_text = re.sub(r'\s+', ' ', page_text).strip()
+            page_text = WHITESPACE_PATTERN.sub(' ', page_text).strip()
+            if len(page_text) > MAX_PAGE_TEXT_CHARS:
+                page_text = page_text[:MAX_PAGE_TEXT_CHARS]
             
             # Create lowercase version for case-insensitive searching
             text_lower = page_text.lower()
@@ -165,7 +203,7 @@ def search_url(result_entry, search, keyword_list):
             # text_lower = page_text.lower()
             
             
-            print(f"✅ Successfully scraped {torurl} with User-Agent: {headers['User-Agent']}")
+            print(f"✅ Successfully scraped {torurl} with User-Agent: {headers.get('User-Agent', 'default')}")
             break  # Exit loop if successful
         except requests.exceptions.RequestException as e:
             print(f"❌ Error scraping {torurl} (Attempt {attempt+1}/{retries}): {e}")
@@ -215,6 +253,8 @@ def search_url(result_entry, search, keyword_list):
                     context = context + "..."
                 
                 grouped_contexts.append(context)
+                if len(grouped_contexts) >= MAX_CONTEXTS_PER_KEYWORD:
+                    break
             
             results.append({
                 "found_link": torurl,
@@ -242,12 +282,16 @@ def main(search, mp_units, results):
         return []
 
     print(f"🔎 Processing {len(results)} links...")
-    # Add search term to keyword list, stripping quotes if present (for exact match)
+    # Add search term to keyword list, stripping quotes if present (for exact match).
+    # Build a per-request copy: appending to the module level list would leak
+    # earlier searches into every later one and grow without bound.
     search_term_clean = search.lower().strip('"').strip("'")
-    keyword_list.append(search_term_clean)
+    request_keywords = list(keyword_list)
+    if search_term_clean and search_term_clean not in request_keywords:
+        request_keywords.append(search_term_clean)
 
     # Remove `session` from func_args (it’s created per process now)
-    func_args = [(entry, search, keyword_list) for entry in results]
+    func_args = [(entry, search, request_keywords) for entry in results]
 
     if func_args:
         extracted_data = run(mp_units, func_args)

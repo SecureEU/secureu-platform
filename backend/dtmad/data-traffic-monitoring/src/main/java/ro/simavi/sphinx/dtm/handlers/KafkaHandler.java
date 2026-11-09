@@ -61,8 +61,8 @@ public class KafkaHandler {
         try {
             MetricModel metricModel = mapper.readValue(metricModelString, MetricModel.class);
             statisticsService.collect(metricModel);
-        } catch (IOException e) {
-            e.printStackTrace();
+        } catch (IOException | RuntimeException e) {
+            logPoison("metric", metricModelString, e);
         }
     }
 
@@ -74,8 +74,8 @@ public class KafkaHandler {
             StixModelAlert stixAlertModel = mapper.readValue(alertModelString, StixModelAlert.class);
             AlertEventModel alertModel = mapper.readValue(alertModelString, AlertEventModel.class);
             alertService.collect(alertModel, stixAlertModel);
-        } catch (IOException e) {
-            e.printStackTrace();
+        } catch (IOException | RuntimeException e) {
+            logPoison("alert", alertModelString, e);
         }
     }
 
@@ -89,21 +89,44 @@ public class KafkaHandler {
         try {
             EventModel eventModel = mapper.readValue(eventModelString, EventModel.class);
             eventService.collect(eventModel);
-        } catch (IOException e) {
-            e.printStackTrace();
+        } catch (IOException | RuntimeException e) {
+            logPoison("event", eventModelString, e);
         }
     }
 
     @KafkaListener(topics = "${topic.package}", groupId = "${kafka.group.id}")
     public void receiveMessage(@Payload String message) {
 //        LOGGER.info("Received Messasge in group Anomaly Detection:" + message);
-        String[] pcapMessage = message.split("\t",-1);
-        eventService.collect(pcapMessage);
+        if (message==null){
+            return;
+        }
+        try {
+            String[] pcapMessage = message.split("\t",-1);
+            eventService.collect(pcapMessage);
+        } catch (RuntimeException e) {
+            logPoison("package", message, e);
+        }
     }
 
     @KafkaListener(topics = "${topic.dss-dtm-record}", groupId = "${kafka.group.id}")
     public Boolean receiveNotifications() {
-        return networkPersistService.persist();
+        try {
+            return networkPersistService.persist();
+        } catch (RuntimeException e) {
+            LOGGER.error("dss-dtm-record notification failed: {}", e.toString());
+            return Boolean.FALSE;
+        }
+    }
+
+    /**
+     * A record that cannot be processed is dropped here instead of propagating: letting it
+     * out makes spring-kafka re-deliver the same record ten times and stall the partition
+     * behind it. The payload is truncated so one oversized message cannot flood the log.
+     */
+    private void logPoison(String topic, String message, Exception e) {
+        String preview = message==null ? "null"
+                : (message.length() > 512 ? message.substring(0, 512) + "..." : message);
+        LOGGER.error("discarding unprocessable {} record [{}]: {}", topic, preview, e.toString());
     }
 
 }

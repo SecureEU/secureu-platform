@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.*;
 import ro.simavi.sphinx.dtm.model.ResponseModel;
 import ro.simavi.sphinx.dtm.model.ProcessFilterModel;
 import ro.simavi.sphinx.dtm.services.ProcessFilterService;
+import javax.validation.Valid;
 import springfox.documentation.annotations.ApiIgnore;
 
 import java.security.Principal;
@@ -25,7 +26,7 @@ public class ProcessFilterController {
 
     @ApiIgnore
     @PostMapping("/add")
-    private ResponseModel add(@RequestBody ProcessFilterModel processFilterModel, BindingResult bindingResult, Model model, Principal principal) {
+    private ResponseModel add(@RequestBody @Valid ProcessFilterModel processFilterModel, BindingResult bindingResult, Model model, Principal principal) {
         return save(processFilterModel,bindingResult,model,principal);
     }
 
@@ -37,7 +38,7 @@ public class ProcessFilterController {
 
     @ApiIgnore
     @PostMapping("/save")
-    private ResponseModel save(@RequestBody ProcessFilterModel processFilterModel, BindingResult bindingResult, Model model, Principal principal) {
+    private ResponseModel save(@RequestBody @Valid ProcessFilterModel processFilterModel, BindingResult bindingResult, Model model, Principal principal) {
         if (bindingResult.hasErrors()) {
             return getResponseModel(Boolean.FALSE);
         }

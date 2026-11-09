@@ -12,9 +12,25 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/sirupsen/logrus"
+)
+
+const (
+	// maxWSMessageBytes caps one encrypted log frame. A syslog line is capped
+	// at 64 KiB on the agent side; 1 MiB leaves room for the AES-GCM overhead
+	// and for an active-response result without letting a client dictate the
+	// manager's allocations.
+	maxWSMessageBytes = 1 << 20
+	// wsReadTimeout is how long a connection may stay silent. A ping every
+	// wsPingInterval keeps a healthy but idle connection well inside it.
+	wsReadTimeout = 10 * time.Minute
+	// wsPingInterval must be comfortably shorter than wsReadTimeout so that
+	// two lost pings in a row still do not close a live connection.
+	wsPingInterval = 3 * time.Minute
 )
 
 // register agent
@@ -56,7 +72,9 @@ func (h *Handlers) Register(c *gin.Context) {
 
 	}
 
-	logger.LogWithContext(logrus.WarnLevel, "Invalid registration payload", logrus.Fields{"api_key": payload.ApiKey, "license_key": payload.LicenseKey, "name": payload.Name})
+	// The keys are an organisation's enrolment secret: logging them copies
+	// them into logs/registrations.log on every malformed request.
+	logger.LogWithContext(logrus.WarnLevel, "Invalid registration payload", logrus.Fields{"name": payload.Name})
 
 	c.JSON(http.StatusBadRequest, helpers.JsonResponseWithMessage(true, "Invalid Payload"))
 }
@@ -91,9 +109,47 @@ func (h *Handlers) Log(c *gin.Context) {
 	}
 
 	if err := webSocketSvc.Init(c.GetHeader("Content-Type"), c.GetHeader("Authorization")); err != nil {
-		conn.WriteJSON(gin.H{"error": err.Error()})
+		logger.LogWithContext(logrus.WarnLevel, "Rejected agent log connection", logrus.Fields{
+			"error":        err.Error(),
+			"content_type": c.GetHeader("Content-Type"),
+		})
+		conn.WriteJSON(gin.H{"error": "unauthorised"})
 		return
 	}
+
+	// A log line is a syslog record, not a file upload. Without a limit a
+	// client can make the manager allocate a frame of arbitrary size, and
+	// without a deadline an idle connection is held open for ever.
+	conn.SetReadLimit(maxWSMessageBytes)
+	if err := conn.SetReadDeadline(time.Now().UTC().Add(wsReadTimeout)); err != nil {
+		logger.LogWithContext(logrus.WarnLevel, "Failed to set websocket read deadline", logrus.Fields{"error": err.Error()})
+	}
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().UTC().Add(wsReadTimeout))
+	})
+
+	// The agent never sends a heartbeat of its own, so without a ping from
+	// this side the read deadline above would close every idle connection on
+	// a quiet host. gorilla's default ping handler on the agent replies with
+	// a pong, which the handler above turns into a deadline extension, so no
+	// agent change is needed. WriteControl is safe to call concurrently with
+	// the other write methods.
+	pingDone := make(chan struct{})
+	defer close(pingDone)
+	go func() {
+		ticker := time.NewTicker(wsPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingDone:
+				return
+			case <-ticker.C:
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().UTC().Add(10*time.Second)); err != nil {
+					return
+				}
+			}
+		}
+	}()
 
 	// Register connection after first successful message to get agent UUID
 	var agentUUID string
@@ -104,12 +160,21 @@ func (h *Handlers) Log(c *gin.Context) {
 		_, message, err := conn.ReadMessage()
 		if err != nil {
 			logger.LogWithContext(logrus.WarnLevel, fmt.Sprintf("Error reading message: %s", err.Error()), logrus.Fields{"error": err.Error()})
-			conn.WriteJSON(gin.H{"error": fmt.Errorf("error reading message: %s", err)})
+			// The read just failed, so there is nothing to write back; the
+			// old WriteJSON also serialised an error value, which marshals
+			// to "{}".
 			break
 		}
 
+		// Every successful frame extends the deadline.
+		if err := conn.SetReadDeadline(time.Now().UTC().Add(wsReadTimeout)); err != nil {
+			logger.LogWithContext(logrus.WarnLevel, "Failed to extend websocket read deadline", logrus.Fields{"error": err.Error()})
+		}
+
 		if err := webSocketSvc.ProcessMessage(message); err != nil {
-			conn.WriteJSON(gin.H{"error": err.Error()})
+			if werr := conn.WriteJSON(gin.H{"error": "message rejected"}); werr != nil {
+				logger.LogWithContext(logrus.WarnLevel, "Failed to report a rejected message to the agent", logrus.Fields{"error": werr.Error()})
+			}
 			logger.LogWithContext(logrus.WarnLevel, fmt.Sprintf("Error processing message: %s", err), logrus.Fields{})
 		} else {
 			// Register connection after first successful message processing
@@ -133,7 +198,7 @@ func (h *Handlers) Log(c *gin.Context) {
 
 		message = nil
 	}
-	
+
 	// Unregister connection when loop exits
 	if connectionRegistered && h.connectionMgr != nil && agentUUID != "" {
 		h.connectionMgr.UnregisterConnection(agentUUID)
@@ -142,7 +207,7 @@ func (h *Handlers) Log(c *gin.Context) {
 		})
 	}
 
-	logger.LogWithContext(logrus.WarnLevel, fmt.Sprintf("Connection with agent id %s terminated", c.GetHeader("Authorization")), logrus.Fields{"error": err})
+	logger.LogWithContext(logrus.WarnLevel, "Agent log connection terminated", logrus.Fields{"agent_uuid": agentUUID})
 }
 
 // KeepAliveWithUpdateCheck handles agent keep-alive POST request and returns update information

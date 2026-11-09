@@ -76,12 +76,13 @@ public class InstanceController {
     @ApiIgnore
     @GetMapping("/{id}")
     private InstanceModel getInstance(@PathVariable(name = "id") Long id) {
-        return instanceService.getById(id);
+        return requireInstance(id);
     }
 
     @ApiIgnore
     @GetMapping(value = "/toggle/{id}")
     public ResponseModel getToogleInstance(@PathVariable(name = "id") Long id) {
+        requireInstance(id);
         boolean enable = instanceService.toggleEnable(id);
 
         if (enable){
@@ -96,6 +97,8 @@ public class InstanceController {
     @ApiIgnore
     @GetMapping(value = "/delete/{id}")
     public ResponseModel getDeleteInstance(@PathVariable(name = "id") Long id) {
+
+        requireInstance(id);
 
         // send to instance to stop tshark all process */
         //=> local tsharkManager.stopAllProcesses();
@@ -123,12 +126,20 @@ public class InstanceController {
     @PostMapping(value = "/save")
     public ResponseModel getAddInstance(@RequestBody @Valid InstanceModel tsharkInstanceModel, BindingResult bindingResult, Model model, Principal principal) {
         if (bindingResult.hasErrors()) {
-            getResponseModel(Boolean.FALSE);
+            return getResponseModel(Boolean.FALSE);
         }
 
         instanceService.save(tsharkInstanceModel);
 
         return getResponseModel(Boolean.TRUE);
+    }
+
+    private InstanceModel requireInstance(Long id){
+        InstanceModel instanceModel = instanceService.getById(id);
+        if (instanceModel==null){
+            throw ResourceNotFoundException.of("instance", id);
+        }
+        return instanceModel;
     }
 
     private ResponseModel getResponseModel(Boolean result){

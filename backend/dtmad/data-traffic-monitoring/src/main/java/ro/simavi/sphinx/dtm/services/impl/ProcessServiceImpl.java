@@ -20,6 +20,8 @@ import ro.simavi.sphinx.dtm.services.ProcessService;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import ro.simavi.sphinx.dtm.entities.InstanceEntity;
+import ro.simavi.sphinx.dtm.ws.ResourceNotFoundException;
 
 @Service
 public class ProcessServiceImpl implements ProcessService {
@@ -72,7 +74,7 @@ public class ProcessServiceImpl implements ProcessService {
             processEntity.setInterfaceName(processModel.getInterfaceName());
             processEntity.setInterfaceDisplayName(processModel.getInterfaceDisplayName());
             processEntity.setInterfaceFullName(processModel.getInterfaceFullName());
-            processEntity.setInstance(instanceRepository.findByKey(processModel.getInstanceKey()).get());
+            processEntity.setInstance(requireInstance(processModel.getInstanceKey()));
             processEntity.setDescription(processModel.getInterfaceFullName());
             processEntity.setEnabled(Boolean.FALSE);
             processEntity.setActive(Boolean.TRUE);
@@ -91,6 +93,14 @@ public class ProcessServiceImpl implements ProcessService {
         }
         return save(processEntity);
 
+    }
+
+    private InstanceEntity requireInstance(String instanceKey){
+        if (instanceKey==null || instanceKey.trim().isEmpty()){
+            throw new ResourceNotFoundException("a process needs an existing instanceKey");
+        }
+        return instanceRepository.findByKey(instanceKey)
+                .orElseThrow(() -> ResourceNotFoundException.of("instance", instanceKey));
     }
 
     @Override

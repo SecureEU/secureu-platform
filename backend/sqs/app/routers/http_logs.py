@@ -11,9 +11,9 @@ router = APIRouter(prefix="/http", tags=["http"])
 def get_http_logs(
     hours: int = Query(24, ge=1, le=720),
     size: int = Query(100, ge=1, le=1000),
-    method: Optional[str] = None,
-    src_ip: Optional[str] = None,
-    hostname: Optional[str] = None,
+    method: Optional[str] = Query(None, max_length=255),
+    src_ip: Optional[str] = Query(None, max_length=255),
+    hostname: Optional[str] = Query(None, max_length=255),
 ):
     client = get_client()
     now = datetime.now(timezone.utc)
@@ -41,7 +41,7 @@ def get_http_logs(
 
     return {
         "total": response.get("hits", {}).get("total", {}).get("value", 0),
-        "logs": [hit["_source"] for hit in hits],
+        "logs": [hit.get("_source", {}) for hit in hits],
     }
 
 

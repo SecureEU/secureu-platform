@@ -68,17 +68,17 @@ def get_flow_stats(
     top_src = []
     for bucket in aggs.get("top_src_ips", {}).get("buckets", []):
         top_src.append({
-            "key": bucket["key"],
-            "doc_count": bucket["doc_count"],
-            "bytes": bucket["bytes"]["value"]
+            "key": bucket.get("key"),
+            "doc_count": bucket.get("doc_count", 0),
+            "bytes": bucket.get("bytes", {}).get("value", 0)
         })
 
     top_dest = []
     for bucket in aggs.get("top_dest_ips", {}).get("buckets", []):
         top_dest.append({
-            "key": bucket["key"],
-            "doc_count": bucket["doc_count"],
-            "bytes": bucket["bytes"]["value"]
+            "key": bucket.get("key"),
+            "doc_count": bucket.get("doc_count", 0),
+            "bytes": bucket.get("bytes", {}).get("value", 0)
         })
 
     return {

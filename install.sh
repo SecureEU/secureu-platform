@@ -335,7 +335,7 @@ if [ -f "$BACKEND_DIR/pentest/bin/server" ]; then
     info "Pentest server binary found"
 else
     warn "Pentest binary not found at $BACKEND_DIR/pentest/bin/server"
-    warn "Pentest scans will not work. Rebuild with: cd backend/pentest && go build -o bin/server ."
+    warn "Pentest scans will not work. Rebuild with: cd backend/pentest && go build -o bin/server ./server"
 fi
 
 # Pin RPATH in the pentest .env to this checkout (the committed value is

@@ -10,13 +10,19 @@ class RawLogReader:
         self.log_dir = log_dir
 
     def find_latest_log_file(self):
-        pattern = os.path.join(self.log_dir, "aggregated*.ndjson")
-        files = glob.glob(pattern)
+        files = self._log_files()
 
         if not files:
             return None
-        
-        return max(files, key = os.path.getctime)
+
+        # Last modified, not created: filebeat renames files as it rotates, and a
+        # rename bumps ctime on the file it moved, which makes an already closed
+        # file look like the newest one. The name breaks mtime ties.
+        return max(files, key = lambda f: (os.path.getmtime(f), f))
+
+    def _log_files(self):
+        pattern = os.path.join(self.log_dir, "aggregated*.ndjson")
+        return [f for f in glob.glob(pattern) if os.path.isfile(f)]
     
     def read_last_n_lines(
             self,
@@ -99,29 +105,40 @@ class RawLogReader:
         }
     
     def get_statistics(self):
-        pattern = os.path.join(self.log_dir, "aggregated*.ndjson")
-        files = glob.glob(pattern)
+        files = self._log_files()
+        sizes = {}
 
-        if not files:
+        # A file can be rotated away between the glob and the stat, so skip the
+        # ones that vanish instead of failing the whole request.
+        for f in files:
+            try:
+                sizes[f] = os.path.getsize(f)
+            except OSError:
+                continue
+
+        if not sizes:
             return {
                 "total_files": 0,
                 "total_size_bytes": 0,
                 "latest_file": None
             }
-        
-        total_size = sum(os.path.getsize(f) for f in files)
-        latest = max(files, key = os.path.getctime)
+
+        total_size = sum(sizes.values())
+        latest = self.find_latest_log_file()
+
+        if latest is None or latest not in sizes:
+            latest = max(sizes)
 
         return {
-            "total_files": len(files),
+            "total_files": len(sizes),
             "total_size_bytes": total_size,
             "total_size_mb": round(total_size / (1024 * 1024), 2),
             "latest_file": {
                 "name": os.path.basename(latest),
-                "size_bytes": os.path.getsize(latest),
-                "created_at": datetime.fromtimestamp(os.path.getctime(latest)).isoformat()     
+                "size_bytes": sizes[latest],
+                "created_at": datetime.fromtimestamp(os.path.getctime(latest)).isoformat()
             }
         }
 
-LOG_DIR = os.getenv("LOG_INPUT_PATH")
-raw_log_reader = RawLogReader(LOG_DIR)   
+LOG_DIR = os.getenv("LOG_INPUT_PATH", "/aggregated_logs")
+raw_log_reader = RawLogReader(LOG_DIR)

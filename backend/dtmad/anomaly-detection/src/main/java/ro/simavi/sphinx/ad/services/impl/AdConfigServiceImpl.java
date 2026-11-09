@@ -30,6 +30,10 @@ public class AdConfigServiceImpl implements AdConfigService {
 
     @Override
     public void save(ConfigModel configModel) {
+        if (configModel==null || configModel.getId()==null || configModel.getCode()==null
+                || configModel.getCode().trim().isEmpty()){
+            throw new IllegalArgumentException("config id and code are required");
+        }
         Optional<AdConfigEntity> configEntityOptional = configRepository.findById(configModel.getId());
         if (configEntityOptional.isPresent()){
             AdConfigEntity configEntity = configEntityOptional.get();
@@ -37,7 +41,11 @@ public class AdConfigServiceImpl implements AdConfigService {
             configRepository.save(configEntity);
 
             // update cache
-            this.configModelMapCached.get(configModel.getCode()).setValue(configModel.getValue());
+            ConfigModel cached = this.configModelMapCached==null
+                    ? null : this.configModelMapCached.get(configModel.getCode());
+            if (cached!=null) {
+                cached.setValue(configModel.getValue());
+            }
         }
     }
 

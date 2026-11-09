@@ -143,7 +143,7 @@ def get_recent_alerts(
     response = client.search(index="mirai-alerts*", body=query)
     hits = response.get("hits", {}).get("hits", [])
 
-    return {"alerts": [hit["_source"] for hit in hits]}
+    return {"alerts": [hit.get("_source", {}) for hit in hits]}
 
 
 @router.get("/top-attackers")
@@ -177,10 +177,12 @@ def get_top_attackers(
     return {
         "attackers": [
             {
-                "ip": b["key"],
-                "count": b["doc_count"],
-                "unique_targets": b["targets"]["value"],
-                "top_signatures": [s["key"] for s in b["signatures"]["buckets"]],
+                "ip": b.get("key"),
+                "count": b.get("doc_count", 0),
+                "unique_targets": b.get("targets", {}).get("value", 0),
+                "top_signatures": [
+                    s.get("key") for s in b.get("signatures", {}).get("buckets", [])
+                ],
             }
             for b in buckets
         ]

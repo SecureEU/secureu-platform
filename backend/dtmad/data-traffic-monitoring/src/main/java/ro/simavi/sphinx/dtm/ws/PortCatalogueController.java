@@ -8,6 +8,7 @@ import ro.simavi.sphinx.dtm.model.ResponseModel;
 import ro.simavi.sphinx.dtm.services.InstanceService;
 import ro.simavi.sphinx.dtm.services.alert.PortCatalogueAlertService;
 import ro.simavi.sphinx.dtm.services.impl.ToolRemoteServiceImpl;
+import javax.validation.Valid;
 import springfox.documentation.annotations.ApiIgnore;
 
 import java.security.Principal;
@@ -39,7 +40,7 @@ public class PortCatalogueController extends CacheableController {
 
     @ApiIgnore
     @PostMapping("/save")
-    public ResponseModel save(@RequestBody PortCatalogueModel portCatalogueEntity, BindingResult bindingResult, Model model, Principal principal) {
+    public ResponseModel save(@RequestBody @Valid PortCatalogueModel portCatalogueEntity, BindingResult bindingResult, Model model, Principal principal) {
         if (bindingResult.hasErrors()) {
             return getResponseModel(Boolean.FALSE);
         }

@@ -14,13 +14,19 @@ CREATE TABLE IF NOT EXISTS security_incidents (
     CONSTRAINT valid_log_type CHECK (log_type IN ('system', 'web', 'application'))
 );
 
-CREATE INDEX idx_log_type ON security_incidents(log_type);
-CREATE INDEX idx_severity ON security_incidents(severity);
-CREATE INDEX idx_created_at ON security_incidents(created_at DESC);
-CREATE INDEX idx_source_host ON security_incidents(source_host);
-CREATE INDEX idx_event_timestamp ON security_incidents(event_timestamp);
+CREATE INDEX IF NOT EXISTS idx_log_type ON security_incidents(log_type);
+CREATE INDEX IF NOT EXISTS idx_severity ON security_incidents(severity);
+CREATE INDEX IF NOT EXISTS idx_created_at ON security_incidents(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_source_host ON security_incidents(source_host);
+CREATE INDEX IF NOT EXISTS idx_event_timestamp ON security_incidents(event_timestamp);
 
-CREATE INDEX idx_analysis_source_ip ON security_incidents USING gin ((analysis_result->'source_ip'));
-CREATE INDEX idx_analysis_attack_type ON security_incidents USING gin ((analysis_result->'attack_type'));
+-- /search/ip/{ip} filters on analysis_result->>'source_ip', a text expression.
+-- The GIN index below is on analysis_result->'source_ip' (jsonb) and cannot
+-- serve that comparison, so the endpoint was a sequential scan of the table.
+CREATE INDEX IF NOT EXISTS idx_analysis_source_ip_text
+    ON security_incidents ((analysis_result->>'source_ip'));
+
+CREATE INDEX IF NOT EXISTS idx_analysis_source_ip ON security_incidents USING gin ((analysis_result->'source_ip'));
+CREATE INDEX IF NOT EXISTS idx_analysis_attack_type ON security_incidents USING gin ((analysis_result->'attack_type'));
 
 \dt

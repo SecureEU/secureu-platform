@@ -7,64 +7,91 @@ from random import choice
 import re
 
 def get_parameter(url, parameter_name):
-    parsed = urlparse.urlparse(url)
-    return parse_qs(parsed.query)[parameter_name][0]
+    """Return a query parameter from an engine supplied URL, or None if absent."""
+    try:
+        parsed = urlparse.urlparse(url)
+    except ValueError:
+        return None
+    values = parse_qs(parsed.query).get(parameter_name)
+    if not values:
+        return None
+    return values[0]
+
+
+def node_text(node):
+    """clear(node.get_text()) for a node an engine page may simply not contain."""
+    if node is None:
+        return ""
+    return clear(node.get_text())
+
+
+def node_attr(node, attribute):
+    """Read an attribute from a node an engine page may simply not contain."""
+    if node is None:
+        return ""
+    value = node.get(attribute)
+    return clear(value) if isinstance(value, str) else ""
 
 
 def link_finder(engine_str, data_obj, parser_args):
     name = ""
     link = ""
     found_links = []
-    csv_file = None
-
-
 
     def add_link():
+        # Engine pages are untrusted input: drop entries we could not parse a link from.
+        if not link or not str(link).strip():
+            return
         found_links.append({"engine": engine_str, "name": name, "link": link})
 
     if engine_str == "ahmia":
         for r in data_obj.select('li.result h4'):
-            name = clear(r.get_text())
-            link = r.find('a')['href'].split('redirect_url=')[1]
+            name = node_text(r)
+            href = node_attr(r.find('a'), 'href')
+            link = href.split('redirect_url=')[1] if 'redirect_url=' in href else href
             add_link()
 
     if engine_str == "darksearchenginer":
         for r in data_obj.select('.table-responsive a'):
-            name = clear(r.get_text())
-            link = clear(r['href'])
+            name = node_text(r)
+            link = node_attr(r, 'href')
             add_link()
 
     if engine_str == "darksearchio":
-        for r in data_obj:
-            name = clear(r["title"])
-            link = clear(r["link"])
+        # data_obj is JSON decoded from the engine, so its shape is not guaranteed.
+        for r in (data_obj if isinstance(data_obj, list) else []):
+            if not isinstance(r, dict):
+                continue
+            name = clear(str(r.get("title", "")))
+            link = clear(str(r.get("link", "")))
             add_link()
 
     if engine_str == "deeplink":
         for tr in data_obj.find_all('tr'):
             cels = tr.find_all('td')
             if cels is not None and len(cels) == 4:
-                name = clear(cels[1].get_text())
-                link = clear(cels[0].find('a')['href'])
+                name = node_text(cels[1])
+                link = node_attr(cels[0].find('a'), 'href')
                 add_link()
 
     if engine_str == "evosearch":
         for r in data_obj.select("#results .title a"):
-            name = clear(r.get_text())
-            link = get_parameter(r['href'], 'url')
+            name = node_text(r)
+            link = get_parameter(node_attr(r, 'href'), 'url')
             add_link()
 
     if engine_str == "haystack":
         for r in data_obj.select(".result b a"):
-            name = clear(r.get_text())
-            link = get_parameter(r['href'], 'url')
+            name = node_text(r)
+            link = get_parameter(node_attr(r, 'href'), 'url')
             add_link()
 
     if engine_str == "multivac":
         for r in data_obj.select("dl dt a"):
-            if r['href'] != "":
-                name = clear(r.get_text())
-                link = clear(r['href'])
+            href = node_attr(r, 'href')
+            if href != "":
+                name = node_text(r)
+                link = href
                 add_link()
             else:
                 break
@@ -72,97 +99,100 @@ def link_finder(engine_str, data_obj, parser_args):
     if engine_str == "notevil":
         for r in data_obj.find_all("p"):
             r = r.find("a")
-            name = clear(r.get_text())
-            link = unquote(r["href"]).split('./r2d.php?url=')[1].split('&')[0]
+            if r is None:
+                continue
+            name = node_text(r)
+            href = unquote(node_attr(r, 'href'))
+            link = href.split('./r2d.php?url=')[1].split('&')[0] if './r2d.php?url=' in href else ""
             add_link()
 
     if engine_str == "clone_systems_engine":
         for r in data_obj.select('.result-block'):
             ad_span = r.select_one('span.label-ad')
             if not ad_span:
-                name = clear(r.select_one('div.title').get_text())
-                link = clear(r.select_one('div.link').get_text())
+                name = node_text(r.select_one('div.title'))
+                link = node_text(r.select_one('div.link'))
                 add_link()
 
     if engine_str == "onionsearchengine":
         for r in data_obj.select("table a b"):
-            name = clear(r.get_text())
-            link = get_parameter(r.parent['href'], 'u')
+            name = node_text(r)
+            link = get_parameter(node_attr(r.parent, 'href'), 'u')
             add_link()
 
     if engine_str == "onionsearchserver":
         for r in data_obj.select('.osscmnrdr.ossfieldrdr1 a'):
-            name = clear(r.get_text())
-            link = clear(r['href'])
+            name = node_text(r)
+            link = node_attr(r, 'href')
             add_link()
 
     if engine_str == "phobos":
         for r in data_obj.select('.serp .titles'):
-            name = clear(r.get_text())
-            link = clear(r['href'])
+            name = node_text(r)
+            link = node_attr(r, 'href')
             add_link()
 
     if engine_str == "tor66":
-        for i in data_obj.find('hr').find_all_next('b'):
+        separator = data_obj.find('hr')
+        for i in (separator.find_all_next('b') if separator is not None else []):
             if i.find('a'):
-                name = clear(i.find('a').get_text())
-                link = clear(i.find('a')['href'])
+                name = node_text(i.find('a'))
+                link = node_attr(i.find('a'), 'href')
                 add_link()
 
     if engine_str == "tordex":
         for r in data_obj.select('.container h5 a'):
-            name = clear(r.get_text())
-            link = clear(r['href'])
+            name = node_text(r)
+            link = node_attr(r, 'href')
             add_link()
 
     if engine_str == "torgle":
         for i in data_obj.find_all('ul', attrs={"id": "page"}):
             for j in i.find_all('a'):
                 if str(j.get_text()).startswith("http"):
-                    link = clear(j.get_text())
+                    link = node_text(j)
                 else:
-                    name = clear(j.get_text())
+                    name = node_text(j)
             add_link()
 
     if engine_str == "torgle1":
         for r in data_obj.select("#results a.title"):
-            name = clear(r.get_text())
-            link = clear(r['href'])
+            name = node_text(r)
+            link = node_attr(r, 'href')
             add_link()
 
     if engine_str == "tormax":
-        for r in data_obj.find_all("section", attrs={"id":"search-results"})[0].find_all("article"):
-            name = clear(r.find('a', attrs={"class":"title"}).get_text())
-            link = clear(r.find('div', attrs={"class":"url"}).get_text())
+        section = data_obj.find("section", attrs={"id": "search-results"})
+        for r in (section.find_all("article") if section is not None else []):
+            name = node_text(r.find('a', attrs={"class": "title"}))
+            link = node_text(r.find('div', attrs={"class": "url"}))
             add_link()
 
     if engine_str == "demon":
         for r in data_obj.select('div.search'):
-            name = clear(r.find('h4').get_text())
-            link = clear(r.find('p', attrs={"class":"link"}).get_text())
+            name = node_text(r.find('h4'))
+            link = node_text(r.find('p', attrs={"class": "link"}))
             add_link()
 
     if engine_str == "torch":
-        for r in data_obj.find_all("div", attrs={"class":"result mb-3"}):
-            name = clear(r.find('h5').get_text())
-            link = clear(r.find('small').get_text())
+        for r in data_obj.find_all("div", attrs={"class": "result mb-3"}):
+            name = node_text(r.find('h5'))
+            link = node_text(r.find('small'))
             add_link()
 
     if engine_str == "senator":
-        for r in data_obj.find_all("div", attrs={"class":"result"}):
-            name = clear(r.find('b').get_text())
-            link = clear(r.find_all('a')[1].get_text())
+        for r in data_obj.find_all("div", attrs={"class": "result"}):
+            anchors = r.find_all('a')
+            name = node_text(r.find('b'))
+            link = node_text(anchors[1]) if len(anchors) > 1 else ""
             add_link()
 
     if engine_str == "excavator":
-        for r in data_obj.find_all("div", attrs={"class":"mx-auto"}):
+        for r in data_obj.find_all("div", attrs={"class": "mx-auto"}):
             if r.find('h6'):
-                name = clear(r.find('a').get_text())
-                link = clear(r.contents[2])
+                name = node_text(r.find('a'))
+                link = clear(str(r.contents[2])) if len(r.contents) > 2 else ""
                 add_link()
-
-    if parser_args.continuous_write and not csv_file.closed:
-        csv_file.close()
 
     return found_links
 

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
 
@@ -59,6 +60,154 @@ func NewOpenSearchServiceFactory(dbConn *gorm.DB, logger logging.EULogger) OpenS
 
 func NewOpenSearhcService(orgRepo db.OrganisationsRepository, groupRepo db.GroupRepository, agentRepo db.AgentRepository, client *http.Client, config conf.Configuration, logger logging.EULogger) OpenSearchService {
 	return &openSearchService{orgRepo: orgRepo, groupRepo: groupRepo, agentRepo: agentRepo, client: client, config: config, logger: logger}
+}
+
+// maxAlertHits caps the search_after paging loop. Without a ceiling a single
+// /view/alerts call with no size pages through every matching document, which
+// on a busy deployment is the whole index in one response body.
+const maxAlertHits = 50000
+
+// maxResponseBytes caps how much of an indexer response is read. A hostile or
+// broken indexer must not be able to make the manager allocate without bound.
+const maxResponseBytes = 256 << 20
+
+// doSearch sends one query to the indexer and decodes the response.
+//
+// Everything here used to be best-effort: the HTTP status was ignored, and a
+// non-JSON body or a shard failure was turned into "no hits". That is how a
+// deployment can run for months with a registered agent that delivers alerts
+// and a dashboard that shows zero - an indexer that answers 401, or answers
+// 200 with every shard of wazuh-alerts-* failing, is indistinguishable from an
+// empty index unless the status and _shards are checked.
+func (searchSvc *openSearchService) doSearch(url string, query interface{}) (helpers.Response, []byte, error) {
+	var result helpers.Response
+
+	jsonData, err := json.Marshal(query)
+	if err != nil {
+		return result, nil, fmt.Errorf("failed to build search query: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return result, nil, fmt.Errorf("failed to create search request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(searchSvc.config.WAZUH.USERNAME, searchSvc.config.WAZUH.PASSWORD)
+
+	resp, err := searchSvc.client.Do(req)
+	if err != nil {
+		searchSvc.logger.LogWithContext(logrus.ErrorLevel, "alert search transport error", logrus.Fields{"error": err.Error()})
+		return result, nil, fmt.Errorf("failed to reach the alert index: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return result, nil, fmt.Errorf("failed to read the alert index response: %w", err)
+	}
+
+	// A 401 from the indexer (missing or stale INDEXER_USERNAME/PASSWORD) is the
+	// single most common reason a dashboard shows no alerts. Say so.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		searchSvc.logger.LogWithContext(logrus.ErrorLevel, "alert index rejected the search", logrus.Fields{
+			"status": resp.StatusCode,
+			"body":   truncateForLog(body),
+		})
+		return result, body, fmt.Errorf("alert index returned status %d", resp.StatusCode)
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		searchSvc.logger.LogWithContext(logrus.ErrorLevel, "alert index returned an undecodable response", logrus.Fields{
+			"status": resp.StatusCode,
+			"error":  err.Error(),
+			"body":   truncateForLog(body),
+		})
+		return result, body, errors.New("alert index returned an unreadable response")
+	}
+
+	// OpenSearch answers 200 with _shards.failed > 0 when a query fails on some
+	// or all shards (a bad timestamp range, a closed index, an unassigned
+	// shard). Those documents are simply absent from hits.
+	//
+	// What matters is WHICH index failed, not how many shards did. The
+	// configured search URL spans the whole cluster, and the indices that are
+	// not alert indices have no @timestamp mapping, so they fail the sort
+	// clause on literally every query - counting those as a failure would turn
+	// every quiet time range into an error.
+	if result.Shards.Failed > 0 {
+		alertIndexFailed, firstReason := alertIndexFailure(result.Shards.Failures)
+
+		if alertIndexFailed || result.Shards.Successful == 0 {
+			searchSvc.logger.LogWithContext(logrus.ErrorLevel, "alert search failed on the alert index - results are incomplete", logrus.Fields{
+				"shards_failed":     result.Shards.Failed,
+				"shards_successful": result.Shards.Successful,
+				"shards_total":      result.Shards.Total,
+				"hits":              len(result.Hits.Hits),
+				"reason":            firstReason,
+				"body":              truncateForLog(body),
+			})
+			return result, body, fmt.Errorf("alert search failed on %d of %d shards: %s", result.Shards.Failed, result.Shards.Total, firstReason)
+		}
+
+		// Benign: indices that carry no alerts could not satisfy the sort. Say
+		// so once, at warn level and without the body - this path is hit by
+		// every single query, including the active-response poll every 30s.
+		searchSvc.logger.LogWithContext(logrus.WarnLevel, "alert search skipped indices with no alert mapping", logrus.Fields{
+			"shards_failed":     result.Shards.Failed,
+			"shards_successful": result.Shards.Successful,
+			"hits":              len(result.Hits.Hits),
+			"hint":              "point wazuh.url at " + alertIndexPrefix + "*/_search to stop searching unrelated indices",
+		})
+	}
+
+	if result.TimedOut {
+		searchSvc.logger.LogWithContext(logrus.WarnLevel, "alert search timed out in the index - results are incomplete", logrus.Fields{
+			"hits": len(result.Hits.Hits),
+		})
+	}
+
+	return result, body, nil
+}
+
+// alertIndexPrefix is the index family that actually holds alerts. Wazuh
+// writes them to wazuh-alerts-<major>.x-<date>; a failure on anything else is
+// a failure to search an index that had no alerts to return in the first
+// place.
+const alertIndexPrefix = "wazuh-alerts"
+
+// alertIndexFailure reports whether any shard of an alert index failed, and
+// returns a short description of the first failure for the log and the error.
+func alertIndexFailure(failures []helpers.ShardFailure) (bool, string) {
+	var firstReason string
+	alertIndexFailed := false
+
+	for _, f := range failures {
+		reason := fmt.Sprintf("%s on %s: %s", f.Reason.Type, f.Index, f.Reason.Reason)
+		if strings.HasPrefix(f.Index, alertIndexPrefix) {
+			// An alert-index failure is the one that matters, so it wins the
+			// slot even if a benign failure was reported first.
+			return true, reason
+		}
+		if firstReason == "" {
+			firstReason = reason
+		}
+	}
+
+	// A cluster that reports failures without naming them leaves nothing to
+	// discriminate on; the Successful == 0 check in the caller still applies.
+	if firstReason == "" {
+		firstReason = "no failure detail reported"
+	}
+	return alertIndexFailed, firstReason
+}
+
+// truncateForLog keeps an indexer error body short enough to log.
+func truncateForLog(body []byte) string {
+	const limit = 512
+	if len(body) > limit {
+		return string(body[:limit]) + "..."
+	}
+	return string(body)
 }
 
 func (searchSvc *openSearchService) Search(qry helpers.LogQuery) (helpers.OpenSearchData, error) {
@@ -171,6 +320,16 @@ func (searchSvc *openSearchService) SearchWithoutOrgFilter(timestampRange helper
 		// Execute the query
 		hits, err := searchSvc.fetchNextBatch(query)
 		if err != nil {
+			// A failing page used to end the loop silently and the caller got
+			// however much had been collected, with no indication that the
+			// rest was missing.
+			if len(allHits) == 0 {
+				return alerts, err
+			}
+			searchSvc.logger.LogWithContext(logrus.ErrorLevel, "stopped paging alerts after an index error - results are incomplete", logrus.Fields{
+				"error": err.Error(),
+				"hits":  len(allHits),
+			})
 			break
 		}
 
@@ -181,8 +340,18 @@ func (searchSvc *openSearchService) SearchWithoutOrgFilter(timestampRange helper
 
 		// Update last sort values
 		lastSort = hits[len(hits)-1].Sort
+		if len(lastSort) == 0 {
+			break // nothing to page from, and repeating the query would loop
+		}
 
 		allHits = append(allHits, hits...)
+
+		if len(allHits) >= maxAlertHits {
+			searchSvc.logger.LogWithContext(logrus.WarnLevel, "alert result set truncated at the hard cap", logrus.Fields{
+				"cap": maxAlertHits,
+			})
+			break
+		}
 	}
 
 	// Set response without agent mapping (not needed for active response)
@@ -196,8 +365,6 @@ func (searchSvc *openSearchService) getByQuery(qry helpers.LogQuery) error {
 	// OpenSearch/Elasticsearch URL
 
 	url := searchSvc.config.WAZUH.URL
-	username := searchSvc.config.WAZUH.USERNAME
-	password := searchSvc.config.WAZUH.PASSWORD
 
 	orgMatch := fmt.Sprintf("org_id=%s", qry.Query.OrgID)
 
@@ -265,42 +432,11 @@ func (searchSvc *openSearchService) getByQuery(qry helpers.LogQuery) error {
 		url = searchSvc.searchBaseURL()
 	}
 
-	// Convert query to JSON
-	jsonData, err := json.Marshal(query)
+	result, _, err := searchSvc.doSearch(url, query)
 	if err != nil {
-		return fmt.Errorf("Error marshalling JSON: %v", err)
+		return err
 	}
-
-	// Create HTTP request
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return fmt.Errorf("Error creating request: %v", err)
-	}
-
-	// Set headers
-	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(username, password)
-
-	// Send request
-	resp, err := searchSvc.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("Failed to fetch alerts: %v", err)
-	}
-	defer resp.Body.Close()
-
-	// Read response body
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("Error reading response body: %v", err)
-	}
-
-	err = json.Unmarshal(body, &searchSvc.RawAlerts)
-	if err != nil {
-		return fmt.Errorf("Error reading response body: %v", err)
-	}
-
-	// // get list of hits from subsequent requests into alerts list
-	// var alerts []helpers.Alert
+	searchSvc.RawAlerts = result
 
 	// Bounded request: the single response above is the whole answer.
 	if qry.Query.Size > 0 {
@@ -322,10 +458,24 @@ func (searchSvc *openSearchService) getByQuery(qry helpers.LogQuery) error {
 		if len(lastSort) == 0 {
 			break // nothing to page from
 		}
+		if len(searchSvc.RawAlerts.Hits.Hits) >= maxAlertHits {
+			searchSvc.logger.LogWithContext(logrus.WarnLevel, "alert result set truncated at the hard cap", logrus.Fields{
+				"cap":      maxAlertHits,
+				"org_id":   qry.Query.OrgID,
+				"group_id": qry.Query.GroupID,
+			})
+			break
+		}
 		query["search_after"] = lastSort
 
 		hits, err := searchSvc.fetchNextBatch(query)
 		if err != nil {
+			// Returning the pages collected so far without saying anything is
+			// how a partial answer passed for a complete one.
+			searchSvc.logger.LogWithContext(logrus.ErrorLevel, "stopped paging alerts after an index error - results are incomplete", logrus.Fields{
+				"error": err.Error(),
+				"hits":  len(searchSvc.RawAlerts.Hits.Hits),
+			})
 			break
 		}
 		if len(hits) == 0 {
@@ -339,53 +489,13 @@ func (searchSvc *openSearchService) getByQuery(qry helpers.LogQuery) error {
 	return nil
 }
 
-// Fetch the next batch of results using the scroll ID
+// fetchNextBatch fetches one search_after page.
 func (searchSvc *openSearchService) fetchNextBatch(query interface{}) ([]helpers.Alert, error) {
-	var (
-		result helpers.Response
-		hits   []helpers.Alert
-	)
-
-	url := searchSvc.config.WAZUH.URL
-	username := searchSvc.config.WAZUH.USERNAME
-	password := searchSvc.config.WAZUH.PASSWORD
-	// Convert query to JSON
-	jsonData, err := json.Marshal(query)
+	result, _, err := searchSvc.doSearch(searchSvc.config.WAZUH.URL, query)
 	if err != nil {
-		return hits, fmt.Errorf("Error marshalling JSON: %v", err)
+		return nil, err
 	}
-
-	// Create HTTP request
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return hits, fmt.Errorf("Error creating request: %v", err)
-	}
-
-	// Set headers
-	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(username, password)
-
-	// Send request
-	resp, err := searchSvc.client.Do(req)
-	if err != nil {
-		return hits, fmt.Errorf("Error making request: %v", err)
-	}
-	defer resp.Body.Close()
-
-	// Read response body
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return hits, fmt.Errorf("Error reading response body: %v", err)
-	}
-
-	err = json.Unmarshal(body, &result)
-	if err != nil {
-		return hits, fmt.Errorf("Error reading response body: %v", err)
-	}
-
-	hits = result.Hits.Hits
-
-	return hits, nil
+	return result.Hits.Hits, nil
 }
 
 func (searchSvc *openSearchService) getAgentMap(orgID int64, groupID int64) ([]helpers.AgentDetails, error) {
@@ -424,6 +534,14 @@ func (searchSvc *openSearchService) getAgentMap(orgID int64, groupID int64) ([]h
 
 	// prepare a map for finding the agent OS in O(1)
 	for _, agent := range agents {
+		// group_id is a nullable column: an agent row without a group used to
+		// panic here on the nil dereference.
+		if agent.GroupID == nil {
+			searchSvc.logger.LogWithContext(logrus.WarnLevel, "skipping agent with no group in the alert agent map", logrus.Fields{
+				"agent_uuid": agent.AgentID,
+			})
+			continue
+		}
 		cleanedName := strings.TrimSuffix(agent.Name, ".local")
 		data = append(data, helpers.AgentDetails{HostName: strings.TrimSpace(cleanedName), GroupID: *agent.GroupID, OS: agent.OS, GroupName: agent.Group.Name})
 	}
@@ -529,27 +647,11 @@ func (searchSvc *openSearchService) Stats(qry helpers.LogQuery) (helpers.AlertSt
 		},
 	}
 
-	jsonData, err := json.Marshal(query)
+	// doSearch checks the status and _shards for us: a stats query that failed
+	// in the index must not come back as "0 alerts, 0 critical".
+	_, body, err := searchSvc.doSearch(searchSvc.searchBaseURL(), query)
 	if err != nil {
-		return stats, fmt.Errorf("error marshalling stats query: %v", err)
-	}
-
-	req, err := http.NewRequest("POST", searchSvc.searchBaseURL(), bytes.NewBuffer(jsonData))
-	if err != nil {
-		return stats, fmt.Errorf("error creating stats request: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(searchSvc.config.WAZUH.USERNAME, searchSvc.config.WAZUH.PASSWORD)
-
-	resp, err := searchSvc.client.Do(req)
-	if err != nil {
-		return stats, fmt.Errorf("failed to fetch alert stats: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return stats, fmt.Errorf("error reading stats response: %v", err)
+		return stats, err
 	}
 
 	var parsed struct {

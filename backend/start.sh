@@ -174,6 +174,23 @@ echo ""
 # 6. SSL Checker Backend
 # ─────────────────────────────────────────────
 echo "[6/10] Starting SSL Checker backend..."
+# sslchecker/docker-compose.yml joins redflags_redflags_network as `external` so
+# the AI overview can reach redflags-ollama. That network is created by Red Flags,
+# which starts two steps later (8/10), so on a first install it does not exist yet
+# and compose aborts with "declared as external, but could not be found". Under
+# `set -e` in a Type=oneshot unit that killed the whole backend cgroup — including
+# the pentest Go server already started in 5/10 — leaving the dashboard up with
+# every tool backend dead. Pre-create it here, the same way pentest-lab is handled
+# above, so the two stacks are independent of start order and of Red Flags
+# succeeding at all.
+# The labels are not decoration: compose refuses a network it did not create
+# ("found but has incorrect label com.docker.compose.network"), so creating a
+# bare network here would fix SSL Checker and break Red Flags instead.
+docker network inspect redflags_redflags_network >/dev/null 2>&1 || \
+  docker network create \
+    --label com.docker.compose.network=redflags_network \
+    --label com.docker.compose.project=redflags \
+    redflags_redflags_network
 docker compose -f "$BACKEND_DIR/sslchecker/docker-compose.yml" up -d
 echo ""
 

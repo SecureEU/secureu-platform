@@ -93,4 +93,4 @@ def get_recent_et_alerts(
     response = client.search(index="suricata-*", body=query)
     hits = response.get("hits", {}).get("hits", [])
 
-    return {"alerts": [hit["_source"] for hit in hits]}
+    return {"alerts": [hit.get("_source", {}) for hit in hits]}

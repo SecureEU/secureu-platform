@@ -31,6 +31,7 @@ func InitializemTLSRoutes(h *handlers.Handlers, m *middlewares.Middleware) *gin.
 	// server.SetCors(router)
 	mainRouter := router.Group("/api")
 	mainRouter.Use(m.CustomLogger("logs/registrations.log", "registration"))
+	mainRouter.Use(m.LimitBody)
 	mainRouter.Use(m.Limiter)
 
 	mainRouter.POST("/register", h.Register)
@@ -63,6 +64,13 @@ func InitializeTLSRoutes(h *handlers.Handlers, m *middlewares.Middleware, cfg co
 
 	mainRouter := router.Group("/api")
 	mainRouter.Use(m.CustomLogger("logs/server.log", "SEUXDR"))
+	// Every handler binds the whole body before validating a field, so the
+	// ceiling has to be enforced before the handler runs.
+	mainRouter.Use(m.LimitBody)
+	// Limiter only throttles the paths in needLimiterRoutes, which is
+	// /api/register - on this router that is UserRegister, an unauthenticated
+	// account-creation endpoint. The dashboard's routes are untouched.
+	mainRouter.Use(m.Limiter)
 	mainRouter.Use(m.Authenticate)
 
 	mainRouter.POST("/create/agent", h.GenerateAgentClientWithVersion)

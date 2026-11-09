@@ -11,9 +11,9 @@ router = APIRouter(prefix="/ddos", tags=["ddos"])
 def get_ddos_events(
     hours: int = Query(24, ge=1, le=720),
     size: int = Query(100, ge=1, le=1000),
-    severity_level: Optional[str] = None,
-    src_ip: Optional[str] = None,
-    dest_ip: Optional[str] = None,
+    severity_level: Optional[str] = Query(None, max_length=255),
+    src_ip: Optional[str] = Query(None, max_length=255),
+    dest_ip: Optional[str] = Query(None, max_length=255),
 ):
     client = get_client()
     now = datetime.now(timezone.utc)
@@ -41,7 +41,7 @@ def get_ddos_events(
 
     return {
         "total": response.get("hits", {}).get("total", {}).get("value", 0),
-        "events": [hit["_source"] for hit in hits],
+        "events": [hit.get("_source", {}) for hit in hits],
     }
 
 
@@ -90,7 +90,7 @@ def get_ddos_stats(
 
     return {
         "total": response.get("hits", {}).get("total", {}).get("value", 0),
-        "events": [hit["_source"] for hit in hits],
+        "events": [hit.get("_source", {}) for hit in hits],
         "by_severity": aggs.get("by_severity", {}).get("buckets", []),
         "by_signature": aggs.get("by_signature", {}).get("buckets", []),
         "by_attack_target": aggs.get("by_attack_target", {}).get("buckets", []),

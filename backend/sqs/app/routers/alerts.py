@@ -11,10 +11,10 @@ router = APIRouter(prefix="/alerts", tags=["alerts"])
 def get_alerts(
     hours: int = Query(24, ge=1, le=720),
     size: int = Query(100, ge=1, le=1000),
-    severity: Optional[int] = None,
-    mirai_stage: Optional[str] = None,
-    src_ip: Optional[str] = None,
-    dest_ip: Optional[str] = None,
+    severity: Optional[int] = Query(None, ge=1, le=255),
+    mirai_stage: Optional[str] = Query(None, max_length=255),
+    src_ip: Optional[str] = Query(None, max_length=255),
+    dest_ip: Optional[str] = Query(None, max_length=255),
 ):
     client = get_client()
     now = datetime.now(timezone.utc)
@@ -44,7 +44,7 @@ def get_alerts(
 
     return {
         "total": response.get("hits", {}).get("total", {}).get("value", 0),
-        "alerts": [hit["_source"] for hit in hits],
+        "alerts": [hit.get("_source", {}) for hit in hits],
     }
 
 

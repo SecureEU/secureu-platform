@@ -17,10 +17,25 @@ type Response struct {
 
 // Shards struct represents the "_shards" field
 type Shards struct {
-	Total      int `json:"total"`
-	Successful int `json:"successful"`
-	Skipped    int `json:"skipped"`
-	Failed     int `json:"failed"`
+	Total      int            `json:"total"`
+	Successful int            `json:"successful"`
+	Skipped    int            `json:"skipped"`
+	Failed     int            `json:"failed"`
+	Failures   []ShardFailure `json:"failures,omitempty"`
+}
+
+// ShardFailure is one entry of _shards.failures. The index name is what
+// distinguishes a failure that hid alerts from one that did not: the search
+// endpoint spans every index in the cluster, and the ones that are not alert
+// indices (.kibana_1, .opendistro_security, wazuh-states-*) have no
+// @timestamp mapping and so fail the sort clause on every single query.
+type ShardFailure struct {
+	Shard  int    `json:"shard"`
+	Index  string `json:"index"`
+	Reason struct {
+		Type   string `json:"type"`
+		Reason string `json:"reason"`
+	} `json:"reason"`
 }
 
 // Hits struct represents the "hits" field

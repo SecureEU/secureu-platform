@@ -34,9 +34,13 @@ def get_headers_info(url, port):
             context = ssl.create_default_context()
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
-            conn = http.client.HTTPSConnection(hostname, port=port, context=context)
+            # The timeout above was declared and never passed, so a host that
+            # accepted the connection and then said nothing held the worker
+            # thread for as long as it cared to.
+            conn = http.client.HTTPSConnection(hostname, port=port, context=context,
+                                               timeout=timeout)
         else:
-            conn = http.client.HTTPConnection(hostname, port=port)
+            conn = http.client.HTTPConnection(hostname, port=port, timeout=timeout)
 
         conn.connect()
 
@@ -74,12 +78,14 @@ def get_headers_info(url, port):
             "response": f"SSL error occurred: {str(e)}"
         }
     except socket.timeout:
+        # The second assignment this branch used to make threw away the "success"
+        # key, so `headers.get("success") is False` in the route was false and a
+        # host that timed out was stored as a successful scan with no data in it.
+        # Enforcing the timeout above is what made this branch reachable.
         header_details = {
             "success": False,
             "response": f"Error: Connection to {hostname}:{port} timed out after {timeout} seconds"
         }
-        header_details = {"error": f"Error: Connection to {hostname}:{port} timed out after {timeout} seconds."}
-        return header_details
     except socket.error as e:
         header_details = {
             "success": False,

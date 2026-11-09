@@ -16,6 +16,13 @@ import static com.jcraft.jsch.ChannelSftp.SSH_FX_NO_SUCH_FILE;
 
 public class SFTPClient {
 
+    /**
+     * JSch defaults to an infinite connect/read timeout, so an unreachable sftpHost used to pin
+     * the calling request thread for the OS TCP timeout (/tshark/persist and /tshark/persistAll
+     * simply never answered).
+     */
+    private static final int CONNECT_TIMEOUT_MS = 10000;
+
     private String PATHSEPARATOR = "/";
 
     private ToolModel toolModel;
@@ -72,7 +79,8 @@ public class SFTPClient {
             session.setPassword(password);
         }
 
-        session.connect();
+        session.setTimeout(CONNECT_TIMEOUT_MS);
+        session.connect(CONNECT_TIMEOUT_MS);
 
         System.out.println("[connect]");
 

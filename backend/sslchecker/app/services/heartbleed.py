@@ -30,6 +30,10 @@ def tls_version_from_number(num):
 def connect(target, port):
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # Every recv below blocks until the server answers. With no timeout a
+        # host that accepts the connection and stays silent kept the worker
+        # thread in get_response for good.
+        sock.settimeout(5)
         sock.connect((target, port))
         return sock
     except Exception as e:
@@ -101,7 +105,13 @@ def get_response(sock):
 
         payload = b''
         while len(payload) != length:
-            payload += sock.recv(length - len(payload))
+            chunk = sock.recv(length - len(payload))
+            if not chunk:
+                # recv returns b'' once the peer has closed. The loop used to
+                # add nothing and test the same length again, spinning on the
+                # CPU forever for a server that hung up mid-record.
+                return None, None, None
+            payload += chunk
 
         if not payload:
             return None, None, None

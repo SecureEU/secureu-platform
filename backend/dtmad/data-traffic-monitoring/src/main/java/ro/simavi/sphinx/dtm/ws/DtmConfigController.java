@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.*;
 import ro.simavi.sphinx.dtm.model.ResponseModel;
 import ro.simavi.sphinx.dtm.services.DtmConfigService;
 import ro.simavi.sphinx.model.ConfigModel;
+import javax.validation.Valid;
 import springfox.documentation.annotations.ApiIgnore;
 
 import java.security.Principal;
@@ -33,7 +34,7 @@ public class DtmConfigController {
 
     @ApiIgnore
     @PostMapping("/save")
-    private ResponseModel save(@RequestBody ConfigModel configModel, BindingResult bindingResult, Model model, Principal principal) {
+    private ResponseModel save(@RequestBody @Valid ConfigModel configModel, BindingResult bindingResult, Model model, Principal principal) {
         if (bindingResult.hasErrors()) {
             return getResponseModel(Boolean.FALSE);
         }

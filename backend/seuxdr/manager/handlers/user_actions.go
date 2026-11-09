@@ -65,6 +65,17 @@ func (h *Handlers) CreateOrg(c *gin.Context) {
 		return
 	}
 
+	request.Name = strings.TrimSpace(request.Name)
+	request.Code = strings.TrimSpace(request.Code)
+	if err := validators.ValidateLabel("name", request.Name); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := validators.ValidateLabel("code", request.Code); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	// Generate a random API key with 32 bytes (64 characters in hex)
 	apiKey, err := helpers.GenerateRandomAPIKey(32)
 	if err != nil {
@@ -136,6 +147,24 @@ func (h *Handlers) CreateGroup(c *gin.Context) {
 		return
 	}
 
+	request.Name = strings.TrimSpace(request.Name)
+	if err := validators.ValidateLabel("name", request.Name); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	// The group is created against an organisation id taken straight from the
+	// body; a non-existent one used to be caught only by the foreign key, and
+	// only when foreign keys are enabled.
+	if _, err := db.NewOrganisationsRepository(h.db).Get(scopes.ByID(request.OrgID)); err != nil {
+		logger.LogWithContext(logrus.WarnLevel, "Rejected group creation for unknown organisation", logrus.Fields{
+			"org_id": request.OrgID,
+			"error":  err.Error(),
+		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Unknown organisation"})
+		return
+	}
+
 	// Generate a random license key with 4 groups of 4 characters
 	licenseKey, err := helpers.GenerateRandomLicenseKey(4, 4)
 	if err != nil {
@@ -197,7 +226,14 @@ func (h *Handlers) ViewAgents(c *gin.Context) {
 				groupView.CreatedAt = agent.CreatedAt.String()
 				groupView.OS = agent.OSVersion
 				groupView.OrgID = group.OrgID
-				groupView.GroupID = *agent.GroupID
+				// group_id is nullable; the group being iterated is the
+				// authoritative owner, so fall back to it rather than
+				// dereferencing a possibly-nil pointer.
+				if agent.GroupID != nil {
+					groupView.GroupID = *agent.GroupID
+				} else {
+					groupView.GroupID = group.ID
+				}
 				agentID := strconv.Itoa(int(agent.ID))
 				groupView.ID = agentID
 				groupView.GroupName = group.Name
@@ -222,12 +258,24 @@ func (h *Handlers) ViewAlerts(c *gin.Context) {
 	var payload helpers.LogQuery
 
 	if c.BindJSON(&payload) == nil {
+		if payload.Query.OrgID == "" {
+			c.JSON(http.StatusBadRequest, helpers.JsonResponseWithMessage(true, "org_id is required"))
+			return
+		}
 
 		searchSvc := opensearchservice.NewOpenSearchServiceFactory(h.db, logger)
 
 		alerts, err := searchSvc.Search(payload)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, err)
+			// The error used to be serialised straight to the client, which
+			// both leaked internals and - for an *errors.errorString - rendered
+			// as "{}". The detail belongs in the log, not in the response.
+			logger.LogWithContext(logrus.ErrorLevel, "Failed to search alerts", logrus.Fields{
+				"error":    err.Error(),
+				"org_id":   payload.Query.OrgID,
+				"group_id": payload.Query.GroupID,
+			})
+			c.JSON(http.StatusBadGateway, helpers.JsonResponseWithMessage(true, "Failed to query the alert index"))
 			return
 		}
 
@@ -235,7 +283,7 @@ func (h *Handlers) ViewAlerts(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusBadRequest, "Invalid Payload")
+	c.JSON(http.StatusBadRequest, helpers.JsonResponseWithMessage(true, "Invalid Payload"))
 }
 
 // ViewAlertStats returns the aggregated counts the dashboards display, computed
@@ -251,7 +299,11 @@ func (h *Handlers) ViewAlertStats(c *gin.Context) {
 
 	var payload helpers.LogQuery
 	if c.BindJSON(&payload) != nil {
-		c.JSON(http.StatusBadRequest, "Invalid Payload")
+		c.JSON(http.StatusBadRequest, helpers.JsonResponseWithMessage(true, "Invalid Payload"))
+		return
+	}
+	if payload.Query.OrgID == "" {
+		c.JSON(http.StatusBadRequest, helpers.JsonResponseWithMessage(true, "org_id is required"))
 		return
 	}
 
@@ -259,7 +311,14 @@ func (h *Handlers) ViewAlertStats(c *gin.Context) {
 
 	stats, err := searchSvc.Stats(payload)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, err)
+		// Answering 200 with zeroes when the index refused the query is how a
+		// dashboard shows "no alerts" for months on end.
+		logger.LogWithContext(logrus.ErrorLevel, "Failed to aggregate alert stats", logrus.Fields{
+			"error":    err.Error(),
+			"org_id":   payload.Query.OrgID,
+			"group_id": payload.Query.GroupID,
+		})
+		c.JSON(http.StatusBadGateway, helpers.JsonResponseWithMessage(true, "Failed to query the alert index"))
 		return
 	}
 
@@ -285,17 +344,21 @@ func (h *Handlers) UserRegister(c *gin.Context) {
 
 		authSvc, err := authenticationservice.AuthenticationServiceFactory(h.db, logger)
 		if err != nil {
-			c.JSON(500, gin.H{"error": err})
+			logger.LogWithContext(logrus.ErrorLevel, "Failed to start authentication service", logrus.Fields{"error": err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
 			return
 		}
 		_, err = authSvc.RegisterUser(userPayload.Email, userPayload.Password, userPayload.FirstName, userPayload.LastName, rbac.RoleAdmin.Name, 0, nil, nil, nil)
 		if err != nil {
-			c.JSON(401, gin.H{"error": err.Error()})
+			// Registration failing on a duplicate email or a weak password is
+			// the caller's problem, not an authentication failure.
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(200, gin.H{"Success": "true"})
 	} else {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err})
+		// A bare error value marshals to {} - send the text.
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
 		return
 	}
 }
@@ -365,7 +428,8 @@ func (h *Handlers) CreateUser(c *gin.Context) {
 
 	authSvc, err := authenticationservice.AuthenticationServiceFactory(h.db, logger)
 	if err != nil {
-		c.JSON(500, gin.H{"error": err})
+		logger.LogWithContext(logrus.ErrorLevel, "Failed to start authentication service", logrus.Fields{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
 		return
 	}
 
@@ -400,7 +464,7 @@ func (h *Handlers) CreateUser(c *gin.Context) {
 	}
 
 	if err != nil {
-		c.JSON(401, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -474,7 +538,8 @@ func (h *Handlers) UpdateUser(c *gin.Context) {
 	// fetch user we are trying to update
 	updatedUser, err := userRepo.Get(scopes.ByID(int64(userIDInt)))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to find user."})
+		logger.LogWithContext(logrus.WarnLevel, "User not found for update", logrus.Fields{"user_id": userIDInt, "error": err.Error()})
+		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
 		return
 	}
 
@@ -497,14 +562,14 @@ func (h *Handlers) UpdateUser(c *gin.Context) {
 
 	// org id is required for managers and employees
 	if cpPayload.OrgID == nil && (cpPayload.Role == rbac.RoleManager.Name || cpPayload.Role == rbac.RoleEmployee.Name) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": fmt.Sprintf("invalid or empty organisation - required for %s", cpPayload.Role)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid or empty organisation - required for %s", cpPayload.Role)})
 		return
 	}
 
 	// group id is required for employees
 	if cpPayload.GroupID == nil {
 		if cpPayload.Role == rbac.RoleEmployee.Name {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": fmt.Sprintf("invalid or empty group - required for %s", cpPayload.Role)})
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid or empty group - required for %s", cpPayload.Role)})
 			return
 		}
 	}
@@ -518,7 +583,7 @@ func (h *Handlers) UpdateUser(c *gin.Context) {
 		// verify organisation exists
 		orgs, err = orgRepo.Find(preloadConfigs, scopes.ByID(*cpPayload.OrgID))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Errorf("Invalid organisation: %w", err)})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid organisation"})
 			return
 		}
 		// update org id for user
@@ -536,7 +601,7 @@ func (h *Handlers) UpdateUser(c *gin.Context) {
 				}
 			}
 			if !groupExists {
-				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Errorf("Invalid group: %w", err)})
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid group"})
 				return
 			}
 
@@ -552,12 +617,13 @@ func (h *Handlers) UpdateUser(c *gin.Context) {
 	if cpPayload.Password != "" {
 		err = validators.ValidatePassword(cpPayload.Password)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Errorf("Invalid password: %w", err)})
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid password: %s", err.Error())})
 			return
 		}
 		ps, err := bcrypt.GenerateFromPassword([]byte(cpPayload.Password), bcrypt.DefaultCost)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Errorf("Failed to hash password: %w", err)})
+			logger.LogWithContext(logrus.ErrorLevel, "Failed to hash password", logrus.Fields{"error": err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to set password"})
 			return
 		}
 		updatedUser.Password = string(ps)

@@ -1,6 +1,14 @@
 #!/bin/bash
 DIR="$(cd "$(dirname "$0")" && pwd)"
-exec java \
+
+# The --add-opens flags below only exist on a modular JVM, and DTM is only ever validated on
+# JDK 17 (AD, which shares this tree, breaks outright on 21+), so pin JDK 17 explicitly
+# instead of taking whatever "java" happens to be first on PATH.
+JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
+JAVA_BIN="$JAVA_HOME/bin/java"
+[ -x "$JAVA_BIN" ] || JAVA_BIN="$(command -v java)"
+
+exec "$JAVA_BIN" \
   --add-opens=java.base/java.nio=ALL-UNNAMED \
   --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
   --add-opens=java.base/java.lang=ALL-UNNAMED \
