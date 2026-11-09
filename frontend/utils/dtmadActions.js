@@ -18,24 +18,43 @@ async function postJSON(baseUrl, path, body) {
   return res.json()
 }
 
+// DTM/AD write endpoints answer 200 with a ResponseModel: { success, error } on the DTM side,
+// { success, message } on the AD side. A rejected write (validation failure, missing asset) is
+// therefore a 200 whose success is false - callers that only looked at res.ok reported every such
+// write as a success.
+function assertWritten(result, action) {
+  if (result && result.success === false) {
+    throw new Error(result.error || result.message || `${action} was rejected by the server`)
+  }
+  return result
+}
+
+async function postWrite(baseUrl, path, body, action) {
+  return assertWritten(await postJSON(baseUrl, path, body), action)
+}
+
+async function fetchWrite(baseUrl, path, action) {
+  return assertWritten(await fetchJSON(baseUrl, path), action)
+}
+
 // DTM Endpoints
 export const fetchDTMInstances = () =>
   fetchJSON(DTM_URL, '/sphinx/dtm/instance/all')
 
 export const toggleDTMInstance = (id) =>
-  fetchJSON(DTM_URL, `/sphinx/dtm/instance/toggle/${id}`)
+  fetchWrite(DTM_URL, `/sphinx/dtm/instance/toggle/${id}`, 'Toggle instance')
 
 export const deleteDTMInstance = (id) =>
-  fetchJSON(DTM_URL, `/sphinx/dtm/instance/delete/${id}`)
+  fetchWrite(DTM_URL, `/sphinx/dtm/instance/delete/${id}`, 'Delete instance')
 
 export const saveInstance = (model) =>
-  postJSON(DTM_URL, '/sphinx/dtm/instance/save', model)
+  postWrite(DTM_URL, '/sphinx/dtm/instance/save', model, 'Save instance')
 
 export const saveAsset = (model) =>
-  postJSON(DTM_URL, '/sphinx/dtm/assetcatalogue/save', model)
+  postWrite(DTM_URL, '/sphinx/dtm/assetcatalogue/save', model, 'Save asset')
 
 export const deleteAsset = (id) =>
-  fetchJSON(DTM_URL, `/sphinx/dtm/assetcatalogue/delete/${id}`)
+  fetchWrite(DTM_URL, `/sphinx/dtm/assetcatalogue/delete/${id}`, 'Delete asset')
 
 export const fetchDTMAlerts = (pageNo = 0, pageSize = 20) =>
   fetchJSON(DTM_URL, `/sphinx/dtm/alert/all/DTM?pageNo=${pageNo}&pageSize=${pageSize}`)
@@ -102,7 +121,7 @@ export async function saveADConfig(configModel) {
     body: JSON.stringify(configModel),
   })
   if (!res.ok) throw new Error(`AD config save failed: ${res.status}`)
-  return res.json()
+  return assertWritten(await res.json(), 'Save AD config')
 }
 
 export const fetchADAlerts = (date, limit = 50) =>

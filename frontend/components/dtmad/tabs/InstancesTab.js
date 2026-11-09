@@ -2,13 +2,14 @@
 
 import React, { useState } from 'react'
 import { Server, Power, PowerOff, Activity, Loader2, ChevronDown, ChevronRight, Play, Square, Shield, Wifi, Plus, Trash2, X } from 'lucide-react'
-import { toggleDTMInstance, deleteDTMInstance, saveInstance, fetchTsharkProcesses, startTsharkProcess, stopTsharkProcess } from '@/utils/dtmadActions'
+import { toggleDTMInstance, deleteDTMInstance, saveInstance, fetchTsharkProcesses, enableTsharkProcess, disableTsharkProcess } from '@/utils/dtmadActions'
 
 export default function InstancesTab({ instances, onRefresh }) {
   const [expandedInstance, setExpandedInstance] = useState(null)
   const [processes, setProcesses] = useState({})
   const [actionLoading, setActionLoading] = useState(null)
   const [showForm, setShowForm] = useState(false)
+  const [processError, setProcessError] = useState(null)
   const [form, setForm] = useState({ name: '', key: '', description: '', url: '', hasTshark: false, hasSuricata: false, isMaster: false })
 
   const handleToggle = async (id) => {
@@ -51,6 +52,17 @@ export default function InstancesTab({ instances, onRefresh }) {
     }
   }
 
+  const loadProcesses = async (instanceId) => {
+    try {
+      const procs = await fetchTsharkProcesses(instanceId)
+      setProcesses(prev => ({ ...prev, [instanceId]: Array.isArray(procs) ? procs : [] }))
+    } catch (err) {
+      console.error('Load tshark processes failed:', err)
+      setProcessError(`Could not load tshark processes: ${err.message}`)
+      setProcesses(prev => ({ ...prev, [instanceId]: [] }))
+    }
+  }
+
   const handleExpand = async (instance) => {
     const id = instance.id
     if (expandedInstance === id) {
@@ -58,37 +70,31 @@ export default function InstancesTab({ instances, onRefresh }) {
       return
     }
     setExpandedInstance(id)
+    setProcessError(null)
     if (!processes[id]) {
-      try {
-        const procs = await fetchTsharkProcesses(id)
-        setProcesses(prev => ({ ...prev, [id]: Array.isArray(procs) ? procs : [] }))
-      } catch {
-        setProcesses(prev => ({ ...prev, [id]: [] }))
+      await loadProcesses(id)
+    }
+  }
+
+  // Tshark is a one-process tool (DtmTools.TSHARK.oneProcess): a single OS process covers every
+  // configured interface, and the per-interface pids are not keys in the tool manager's process
+  // map. /tshark/start|stop/{pid} therefore answers "invalid pid" for them - enable/disable are
+  // the per-interface operations (they restart the single capture with that interface on or off).
+  const handleToggleCaptureInterface = async (captureInterface, instanceId) => {
+    const enable = captureInterface.enabled === false
+    const label = captureInterface.interfaceName || captureInterface.interfaceFullName || captureInterface.pid
+    setActionLoading(`interface-${captureInterface.pid}`)
+    setProcessError(null)
+    try {
+      if (enable) {
+        await enableTsharkProcess(captureInterface.pid, instanceId)
+      } else {
+        await disableTsharkProcess(captureInterface.pid, instanceId)
       }
-    }
-  }
-
-  const handleStartProcess = async (processId, instanceId) => {
-    setActionLoading(`start-${processId}`)
-    try {
-      await startTsharkProcess(processId, instanceId)
-      const procs = await fetchTsharkProcesses(instanceId)
-      setProcesses(prev => ({ ...prev, [instanceId]: procs }))
+      await loadProcesses(instanceId)
     } catch (err) {
-      console.error('Start failed:', err)
-    } finally {
-      setActionLoading(null)
-    }
-  }
-
-  const handleStopProcess = async (processId, instanceId) => {
-    setActionLoading(`stop-${processId}`)
-    try {
-      await stopTsharkProcess(processId, instanceId)
-      const procs = await fetchTsharkProcesses(instanceId)
-      setProcesses(prev => ({ ...prev, [instanceId]: procs }))
-    } catch (err) {
-      console.error('Stop failed:', err)
+      console.error('Tshark enable/disable failed:', err)
+      setProcessError(`${enable ? 'Enable' : 'Disable'} ${label} failed: ${err.message}`)
     } finally {
       setActionLoading(null)
     }
@@ -230,45 +236,74 @@ export default function InstancesTab({ instances, onRefresh }) {
               <div className="border-t border-slate-200 bg-slate-50 p-4">
                 <h4 className="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2">
                   <Activity className="w-4 h-4" />
-                  Tshark Processes
+                  Tshark Capture
                 </h4>
+                {processError && (
+                  <p className="text-xs text-red-600 mb-2">{processError}</p>
+                )}
                 {processes[instance.id]?.length > 0 ? (
                   <div className="space-y-2">
-                    {processes[instance.id].map((proc) => (
-                      <div key={proc.id || proc.pid} className="flex items-center justify-between bg-white rounded-lg p-3 border border-slate-200">
-                        <div>
-                          <p className="text-sm font-medium text-slate-800">{proc.name || proc.description || `Process ${proc.id || proc.pid}`}</p>
-                          <p className="text-xs text-slate-500">
-                            {proc.interface && `Interface: ${proc.interface}`}
-                            {proc.filter && ` | Filter: ${proc.filter}`}
-                          </p>
+                    {/* The endpoint returns ToolProcessStatusModel: liveness (alive/starting/info/
+                        noPcap) on the status itself, and one ProcessModel per capture interface in
+                        processModelList (processModel for the non one-process tools). */}
+                    {processes[instance.id].map((status, statusIdx) => {
+                      const captureInterfaces = status.processModelList?.length
+                        ? status.processModelList
+                        : (status.processModel ? [status.processModel] : [])
+                      const stateLabel = status.starting ? 'Starting' : status.alive ? 'Running' : 'Stopped'
+                      const stateStyle = status.starting
+                        ? 'bg-amber-100 text-amber-700'
+                        : status.alive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'
+                      return (
+                        <div key={statusIdx} className="bg-white rounded-lg border border-slate-200">
+                          <div className="flex items-center justify-between p-3">
+                            <div>
+                              <p className="text-sm font-medium text-slate-800">Capture process</p>
+                              <p className="text-xs text-slate-500">
+                                {status.alive
+                                  ? `${status.noPcap || 0} pcap file(s) written`
+                                  : (status.info || 'not running')}
+                              </p>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded text-xs ${stateStyle}`}>{stateLabel}</span>
+                          </div>
+                          {captureInterfaces.length === 0 ? (
+                            <p className="text-xs text-slate-500 px-3 pb-3">No capture interface configured</p>
+                          ) : captureInterfaces.map((captureInterface, idx) => (
+                            <div key={captureInterface.pid || idx} className="flex items-center justify-between px-3 py-2 border-t border-slate-100">
+                              <div>
+                                <p className="text-sm text-slate-700">
+                                  {captureInterface.interfaceDisplayName || captureInterface.interfaceName || captureInterface.interfaceFullName || `Process ${captureInterface.pid}`}
+                                </p>
+                                <p className="text-xs text-slate-500">
+                                  {captureInterface.interfaceName && `Interface: ${captureInterface.interfaceName}`}
+                                  {captureInterface.filterName && ` | Filter: ${captureInterface.filterName}`}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded text-xs ${
+                                  captureInterface.enabled === false
+                                    ? 'bg-slate-100 text-slate-600'
+                                    : captureInterface.active ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                                }`}>
+                                  {captureInterface.enabled === false ? 'Disabled' : captureInterface.active ? 'Active' : 'Idle'}
+                                </span>
+                                <button
+                                  onClick={() => handleToggleCaptureInterface(captureInterface, instance.id)}
+                                  disabled={actionLoading === `interface-${captureInterface.pid}` || captureInterface.pid == null}
+                                  title={captureInterface.enabled === false ? 'Enable this interface' : 'Disable this interface'}
+                                  className={`p-1.5 rounded ${captureInterface.enabled === false ? 'text-emerald-600 hover:bg-emerald-50' : 'text-red-600 hover:bg-red-50'}`}
+                                >
+                                  {actionLoading === `interface-${captureInterface.pid}`
+                                    ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    : captureInterface.enabled === false ? <Play className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+                                </button>
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                        <div className="flex items-center gap-2">
-                          <span className={`px-2 py-0.5 rounded text-xs ${
-                            proc.active || proc.running ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'
-                          }`}>
-                            {proc.active || proc.running ? 'Running' : 'Stopped'}
-                          </span>
-                          {proc.active || proc.running ? (
-                            <button
-                              onClick={() => handleStopProcess(proc.id || proc.pid, instance.id)}
-                              disabled={actionLoading === `stop-${proc.id || proc.pid}`}
-                              className="p-1.5 text-red-600 hover:bg-red-50 rounded"
-                            >
-                              {actionLoading === `stop-${proc.id || proc.pid}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Square className="w-3.5 h-3.5" />}
-                            </button>
-                          ) : (
-                            <button
-                              onClick={() => handleStartProcess(proc.id || proc.pid, instance.id)}
-                              disabled={actionLoading === `start-${proc.id || proc.pid}`}
-                              className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded"
-                            >
-                              {actionLoading === `start-${proc.id || proc.pid}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 ) : (
                   <p className="text-sm text-slate-500">No processes configured</p>

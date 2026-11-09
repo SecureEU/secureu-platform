@@ -68,38 +68,51 @@ const SQSDashboard = () => {
     setLoading(true)
     setError(null)
     try {
-      // Check health first
-      const healthRes = await fetch(`${process.env.NEXT_PUBLIC_SQS_API_URL || 'http://localhost:8000'}/health`).catch(() => null)
-      if (!healthRes || !healthRes.ok) {
-        throw new Error('Cannot reach SQS backend')
-      }
+      // /health is advisory only. Gating the ten queries on it meant one failed
+      // health probe left every panel empty, and with auto-refresh "Off" there
+      // was no retry at all — so ask for the data regardless and let the
+      // queries themselves report whether the backend is there.
+      const healthy = await fetch(`${process.env.NEXT_PUBLIC_SQS_API_URL || 'http://localhost:8000'}/health`)
+        .then(res => res.ok)
+        .catch(() => false)
 
       // Fetch all data — use allSettled so partial failures don't block everything
+      const KEYS = [
+        'summary', 'timeline', 'recentAlerts', 'topAttackers', 'alertStats',
+        'ddosStats', 'httpStats', 'flowStats', 'etAlertStats', 'recentEtAlerts',
+      ]
       const results = await Promise.allSettled([
         fetchDashboardSummary(hours),
         fetchTimeline(hours),
-        fetchRecentAlerts(30),
+        fetchRecentAlerts(hours, 30),
         fetchTopAttackers(hours, 10),
         fetchAlertStats(hours),
         fetchDdosStats(hours),
         fetchHttpStats(hours),
         fetchFlowStats(hours),
         fetchEtAlertStats(hours),
-        fetchRecentEtAlerts(30),
+        fetchRecentEtAlerts(hours, 30),
       ])
 
-      const vals = results.map(r => r.status === 'fulfilled' ? r.value : null)
-      const [summary, timeline, recentAlerts, topAttackers, alertStats, ddosStats, httpStats, flowStats, etAlertStats, recentEtAlerts] = vals
-
-      setData({ summary, timeline, recentAlerts, topAttackers, alertStats, ddosStats, httpStats, flowStats, etAlertStats, recentEtAlerts })
+      // Merge rather than replace all ten slots: a single transient 503 used to
+      // blank whichever panel it belonged to, even though the other nine
+      // queries succeeded. A panel now keeps its last good data until a
+      // *successful* query replaces it.
+      const fresh = {}
+      results.forEach((result, i) => {
+        if (result.status === 'fulfilled') fresh[KEYS[i]] = result.value
+      })
+      setData(prev => ({ ...prev, ...fresh }))
       setLastUpdated(new Date())
 
       // Warn if some endpoints failed (e.g. OpenSearch down)
       const failures = results.filter(r => r.status === 'rejected')
       if (failures.length === results.length) {
-        setError('Backend is reachable but all data queries failed — OpenSearch may not be running')
+        setError(healthy
+          ? 'Backend is reachable but all data queries failed — OpenSearch may not be running'
+          : 'Cannot reach SQS backend')
       } else if (failures.length > 0) {
-        setError(`${failures.length} of ${results.length} data queries failed — some data may be missing`)
+        setError(`${failures.length} of ${results.length} data queries failed — showing the last good data for those panels`)
       }
     } catch (err) {
       setError(err.message || 'Failed to load data from SQS backend')

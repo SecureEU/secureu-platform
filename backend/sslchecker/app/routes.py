@@ -4,6 +4,7 @@ import re
 import socket
 from flask import Blueprint
 from flask import Response, current_app, jsonify, request
+from . import derive
 from .db import insert_scan_result, get_scans, get_scan, get_latest_scans
 from app.services.certificate import get_certificate
 from app.services.headers import get_header
@@ -116,6 +117,19 @@ def _clean_scan_id(value, field="id"):
     return scan_id, None
 
 
+def _stored(value):
+    """A scan result on its way into a TEXT column, without turning a missing
+    value into the string "None".
+
+    Every field below used to be wrapped in str(), so a certificate field the
+    scan never read stored the literal four-character string "None" - which is
+    truthy in JavaScript, and is what rendered "None (None days remaining)" in
+    the certificate panel. The two large integers (the serial number and the RSA
+    modulus) do have to be stored as text: they do not fit a sqlite INTEGER.
+    """
+    return None if value is None else str(value)
+
+
 def _clean_question(value):
     """(question, error_message). The question becomes the model prompt, so an
     unbounded one is an unbounded generation."""
@@ -151,24 +165,33 @@ def check_ssl():
         cipher_details = get_protocols_nmap(hostname, port)
         heartbleed = check_heartbleed(hostname, port)
 
-        status = True
-        if headers.get("success") is False and cert_details.get("success") is False or cipher_details.get("protocols") is None:
-            status = False
+        headers_ok = headers.get("success") is not False
+        cert_ok = cert_details.get("success") is not False
+        ciphers_ok = cipher_details.get("success") is not False
 
-        supports_sslv3 = False
-        if not status:
-            headers_resp = headers.get("response") or ""
-            cert_resp = cert_details.get("response") or ""
-            if "SSL" in headers_resp or "SSLv3" in cert_resp:
-                supports_sslv3 = True
-            else:
-                # Nothing answered on that host and port. That is the target the
-                # caller asked for, not a fault in this service, so it is a 4xx -
-                # it used to be a 500 with the raw socket errors as the body.
-                return jsonify({
-                    "error": f"Could not scan {hostname}:{port}. The host did not "
-                             "answer on that port.",
-                }), 400
+        if not (headers_ok or cert_ok or ciphers_ok):
+            # Nothing reached the host, or nothing on that port speaks TLS.
+            # Either way there is no scan to record. That is the target the
+            # caller asked for, not a fault in this service, so it is a 4xx - it
+            # used to be a 500 with the raw socket errors as the body.
+            return jsonify({
+                "error": f"Could not scan {hostname}:{port}. No SSL/TLS service "
+                         "answered on that port.",
+            }), 400
+
+        # What the branch here used to do: when the header fetch and the
+        # certificate read had both failed, it searched their error text for
+        # "SSL" and recorded the host as supporting SSLv3 if it found it. Every
+        # ssl.SSLError message contains "SSL", so a plain-HTTP port, or any
+        # handshake the scanner could not complete, was stored as
+        # sslv3_supported and reported to the user as "POODLE: Affected".
+        # nmap's SSLv3 table is the only source for that now - which is also
+        # the table extract_tls_info used to discard.
+        #
+        # "status" records whether every check ran, which is what /api/host
+        # reports as has_issues and the UI as a partial scan. It is not a
+        # verdict on the host: that is "vulnerable", derived from the findings.
+        status = headers_ok and cert_ok and ciphers_ok
 
         ai_analysis_text = "No AI analysis was generated. Tick the AI checkbox in the scanner tab to request one."
         if generate_ai:
@@ -176,27 +199,34 @@ def check_ssl():
             ai_analysis_response = analyze_with_ai(headers, cert_details, cipher_details, heartbleed)
             ai_analysis_text = ai_analysis_response.get("response")
 
+        subject = cert_details.get("subject")
+
         insert_scan_result(
             hostname,
-            str(headers.get("header_values", {}).get("server")),
-            str(headers.get("ssl_version")),
-            str(headers.get("cipher_suite")),
+            port,
+            _stored((headers.get("header_values") or {}).get("server")),
+            _stored(headers.get("ssl_version")),
+            _stored(headers.get("cipher_suite")),
             json.dumps(headers.get("header_values")),
-            str(cert_details.get("key_type")),
-            str(cert_details.get("key_size")),
-            str(cert_details.get("serial_number")),
-            str(cert_details.get("subject")),
-            str(cert_details.get("issuer")),
-            str(cert_details.get("valid_until")),
-            str(cert_details.get("expires_in")),
+            _stored(cert_details.get("key_type")),
+            _stored(cert_details.get("key_size")),
+            _stored(cert_details.get("serial_number")),
+            # JSON rather than the Python repr this used to store, so the
+            # subject can be read back as a list of components.
+            None if subject is None else json.dumps(subject),
+            _stored(cert_details.get("issuer")),
+            _stored(cert_details.get("valid_until")),
+            _stored(cert_details.get("expires_in")),
             cert_details.get("has_expired"),
             status,
-            str(cert_details.get("rsa_modulus_n")),
-            str(cert_details.get("rsa_modulus_e")),
-            str(json.dumps(cipher_details.get("protocols"))),
-            str(ai_analysis_text),
+            _stored(cert_details.get("rsa_modulus_n")),
+            _stored(cert_details.get("rsa_modulus_e")),
+            json.dumps(cipher_details.get("protocols")),
+            _stored(ai_analysis_text),
+            # None where a check could not run, stored as NULL and read back as
+            # "not tested". These used to be coerced to False.
             cipher_details.get("weak_ciphers"),
-            cipher_details.get("sslv3") or supports_sslv3,
+            cipher_details.get("sslv3"),
             cipher_details.get("tls1"),
             cipher_details.get("tls1_1"),
             heartbleed.get("heartbleed")
@@ -254,42 +284,18 @@ def get_host_details():
         except (json.JSONDecodeError, TypeError):
             protocols_json = None
 
-    return jsonify({
-        "scan": {
-            "host": row.get("host"),
-            "port": 443,
-            "server": row.get("server_type"),
-            "date": row.get("scan_date"),
-            "vulnerable": row.get("weak_ciphers") or row.get("heartbleed") or row.get("sslv3_supported"),
-            "has_issues": not row.get("status"),
-        },
-        "certificate": {
-            "ssl_version": row.get("ssl_version"),
-            "cipher_suite": row.get("cipher"),
-            "key_type": row.get("key_type"),
-            "key_size": row.get("key_size"),
-            "issuers": row.get("issuer"),
-            "expire_date": row.get("valid_until"),
-            "expires_in": row.get("expires_in"),
-            "has_expired": row.get("has_expired"),
-            "serial_number": row.get("serial_number"),
-        },
-        "protocols": {
-            "success": True,
-            "rc4": False,
-            "heartbleed": row.get("heartbleed"),
-            "poodle": row.get("sslv3_supported"),
-            "beast": row.get("tls1_supported"),
-            "crime": False,
-            "freak": False,
-            "logjam": False,
-            "sweet32": False,
-            "insecure_ciphers": row.get("weak_ciphers"),
-            "weak_ciphers": row.get("weak_ciphers"),
-            "protocols_json": protocols_json,
-        },
-        "headers": {
-            "success": bool(header_values),
+    # The same derivation /api/scans runs, so the host list and this page cannot
+    # report different verdicts for one scan.
+    checks = derive.findings(row)
+
+    # Only report on headers when the fetch actually returned some. The ten keys
+    # used to be emitted as null for a scan whose header fetch had failed, and
+    # the UI - which only skips a key that is `undefined` - drew all ten as
+    # missing, reporting "10 security headers missing" for a host it had never
+    # managed to ask.
+    headers_block = {"success": bool(header_values)}
+    if header_values:
+        headers_block.update({
             "strict_transport_security": header_values.get("strict-transport-security"),
             "content_security_policy": header_values.get("content-security-policy"),
             "x_frame_options": header_values.get("x-frame-options"),
@@ -300,12 +306,40 @@ def get_host_details():
             "cross_origin_opener_policy": header_values.get("cross-origin-opener-policy"),
             "cross_origin_embedder_policy": header_values.get("cross-origin-embedder-policy"),
             "cross_origin_resource_policy": header_values.get("cross-origin-resource-policy"),
+        })
+
+    analysis = derive.text(row.get("ai_analysis"))
+
+    return jsonify({
+        "scan": derive.scan(row),
+        "certificate": derive.certificate(row),
+        # null means "not tested" for every check here. rc4, crime, freak,
+        # logjam and sweet32 used to be hardcoded False next to an unconditional
+        # success: True, so the UI drew five green "Safe" tiles for five checks
+        # that had never been made.
+        "protocols": {
+            "success": checks["ciphers_tested"],
+            "rc4": checks["rc4"],
+            "heartbleed": checks["heartbleed"],
+            "poodle": checks["poodle"],
+            "beast": checks["beast"],
+            "crime": checks["crime"],
+            "freak": checks["freak"],
+            "logjam": checks["logjam"],
+            "sweet32": checks["sweet32"],
+            "insecure_ciphers": checks["insecure_ciphers"],
+            "weak_ciphers": checks["weak_ciphers"],
+            "protocols_json": protocols_json,
         },
+        "headers": headers_block,
         "ai": {
-            "success": bool(row.get("ai_analysis")),
-            "analysis": row.get("ai_analysis"),
+            # A scan that asked for no analysis stores a sentence saying so;
+            # that is not an analysis, and the frontend should not have to
+            # recognise it by substring.
+            "success": bool(analysis) and not analysis.startswith("No AI analysis"),
+            "analysis": analysis,
         },
-        "subjects": [{"value": row.get("subject")}] if row.get("subject") else [],
+        "subjects": derive.subjects(row.get("subject")),
     })
 
 

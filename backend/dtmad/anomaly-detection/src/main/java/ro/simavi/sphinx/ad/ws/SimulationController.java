@@ -59,7 +59,10 @@ public class SimulationController {
             e.printStackTrace();
             logger.error("============= SIMULATION: [totalTime]=" + totalTime + " / [file]= " + file );
             logger.error("============= SIMULATION: [end] ==============");
-            return getResponseModel(false, "ERROR for " + file + " /  (" + totalTime + "ms)");
+            // Without the cause the UI only ever saw "ERROR for <file>": the service now throws
+            // "HBase is not reachable" / "could not load <file>", and that is what has to reach it.
+            String cause = e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();
+            return getResponseModel(false, "ERROR for " + file + ": " + cause + " (" + totalTime + "ms)");
         }
     }
 

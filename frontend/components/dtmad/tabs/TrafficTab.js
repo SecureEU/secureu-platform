@@ -112,10 +112,16 @@ export default function TrafficTab() {
     <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
-        <h3 className="font-semibold text-slate-900 flex items-center gap-2">
-          <Activity className="w-5 h-5 text-teal-600" />
-          Live Traffic Statistics
-        </h3>
+        <div>
+          {/* These are Suricata's decoder counters, cumulative since each instance started - not a
+              rate. The cards are the aggregate of the per-instance rows below (the backend used to
+              publish whichever instance reported last, so the two never matched). */}
+          <h3 className="font-semibold text-slate-900 flex items-center gap-2">
+            <Activity className="w-5 h-5 text-teal-600" />
+            Traffic Counters (all instances)
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">Cumulative totals since each Suricata instance started, not a rate</p>
+        </div>
         <div className="flex items-center gap-3">
           <label className="flex items-center gap-2 text-sm text-slate-600">
             <input

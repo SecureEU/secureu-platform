@@ -3,8 +3,8 @@
 import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Tooltip } from 'recharts'
 import { buildMethodChartData } from './httpMethodBuckets.mjs'
 
-export default function HttpMethodChart({ data }) {
-  const chartData = buildMethodChartData(data)
+export default function HttpMethodChart({ data, otherCount = 0, malformedCount = null }) {
+  const chartData = buildMethodChartData(data, { otherCount, malformedCount })
   if (!chartData.length) return null
 
   return (

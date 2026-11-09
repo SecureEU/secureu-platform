@@ -2,6 +2,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Query
+
+from app.hits import hit_total
 from app.opensearch_client import get_client
 
 router = APIRouter(prefix="/ddos", tags=["ddos"])
@@ -38,9 +40,11 @@ def get_ddos_events(
 
     response = client.search(index="mirai-ddos*", body=query)
     hits = response.get("hits", {}).get("hits", [])
+    total, relation = hit_total(response, source="/ddos", capped_ok=True)
 
     return {
-        "total": response.get("hits", {}).get("total", {}).get("value", 0),
+        "total": total,
+        "total_relation": relation,
         "events": [hit.get("_source", {}) for hit in hits],
     }
 
@@ -55,13 +59,16 @@ def get_ddos_stats(
 
     query = {
         "size": 20,
+        "track_total_hits": True,
         "query": {
             "range": {"@timestamp": {"gte": start_time.isoformat(), "lte": now.isoformat()}}
         },
         "aggs": {
+            # "Attack Types" is a count of distinct signatures, so it needs a
+            # cardinality agg - by_signature is a top-10 list for the chart.
+            "unique_signatures": {"cardinality": {"field": "alert_signature.keyword"}},
             "by_severity": {"terms": {"field": "severity_level.keyword", "size": 10}},
             "by_signature": {"terms": {"field": "alert_signature.keyword", "size": 10}},
-            "by_attack_target": {"terms": {"field": "attack_target.keyword", "size": 10}},
             "top_src_ips": {"terms": {"field": "src_ip.keyword", "size": 10}},
             "top_dest_ips": {"terms": {"field": "dest_ip.keyword", "size": 10}},
             "total_bytes_toserver": {"sum": {"field": "flow.bytes_toserver"}},
@@ -87,13 +94,15 @@ def get_ddos_stats(
     response = client.search(index="mirai-ddos*", body=query)
     aggs = response.get("aggregations", {})
     hits = response.get("hits", {}).get("hits", [])
+    total, relation = hit_total(response, source="/ddos/stats")
 
     return {
-        "total": response.get("hits", {}).get("total", {}).get("value", 0),
+        "total": total,
+        "total_relation": relation,
+        "unique_signatures": aggs.get("unique_signatures", {}).get("value", 0),
         "events": [hit.get("_source", {}) for hit in hits],
         "by_severity": aggs.get("by_severity", {}).get("buckets", []),
         "by_signature": aggs.get("by_signature", {}).get("buckets", []),
-        "by_attack_target": aggs.get("by_attack_target", {}).get("buckets", []),
         "top_src_ips": aggs.get("top_src_ips", {}).get("buckets", []),
         "top_dest_ips": aggs.get("top_dest_ips", {}).get("buckets", []),
         "total_bytes_toserver": aggs.get("total_bytes_toserver", {}).get("value", 0),

@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Query
+
+from app.hits import hit_total
 from app.opensearch_client import get_client
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -20,6 +22,10 @@ def get_dashboard_summary(
 
     alerts_query = {
         "size": 0,
+        # The aggregations below already visit every matching document, so an
+        # exact hit count costs one increment per doc instead of stopping at
+        # 10,000 and reporting that cap as the total.
+        "track_total_hits": True,
         "query": time_filter,
         "aggs": {
             "critical": {"filter": {"term": {"alert_severity": 1}}},
@@ -32,6 +38,7 @@ def get_dashboard_summary(
 
     ddos_query = {
         "size": 0,
+        "track_total_hits": True,
         "query": time_filter,
         "aggs": {
             "critical": {"filter": {"term": {"severity_level.keyword": "critical"}}},
@@ -40,21 +47,23 @@ def get_dashboard_summary(
         },
     }
 
-    http_query = {
-        "size": 0,
-        "query": time_filter,
-    }
-
     alerts_resp = client.search(index="mirai-alerts*", body=alerts_query)
     ddos_resp = client.search(index="mirai-ddos*", body=ddos_query)
-    http_resp = client.search(index="mirai-http*", body=http_query)
+
+    # Nothing on this card but the number itself, and _count has no 10,000 cap
+    # and fetches no documents, so it is both exact and cheaper than a search.
+    http_total = client.count(index="mirai-http*", body={"query": time_filter}).get("count", 0)
 
     alerts_aggs = alerts_resp.get("aggregations", {})
     ddos_aggs = ddos_resp.get("aggregations", {})
 
+    alerts_total, alerts_relation = hit_total(alerts_resp, source="/dashboard/summary alerts")
+    ddos_total, ddos_relation = hit_total(ddos_resp, source="/dashboard/summary ddos")
+
     return {
         "alerts": {
-            "total": alerts_resp.get("hits", {}).get("total", {}).get("value", 0),
+            "total": alerts_total,
+            "total_relation": alerts_relation,
             "critical": alerts_aggs.get("critical", {}).get("doc_count", 0),
             "high": alerts_aggs.get("high", {}).get("doc_count", 0),
             "medium": alerts_aggs.get("medium", {}).get("doc_count", 0),
@@ -62,13 +71,15 @@ def get_dashboard_summary(
             "unique_targets": alerts_aggs.get("unique_dest_ips", {}).get("value", 0),
         },
         "ddos": {
-            "total": ddos_resp.get("hits", {}).get("total", {}).get("value", 0),
+            "total": ddos_total,
+            "total_relation": ddos_relation,
             "critical": ddos_aggs.get("critical", {}).get("doc_count", 0),
             "total_bytes": ddos_aggs.get("total_bytes", {}).get("value", 0),
             "total_packets": ddos_aggs.get("total_packets", {}).get("value", 0),
         },
         "http": {
-            "total": http_resp.get("hits", {}).get("total", {}).get("value", 0),
+            "total": http_total,
+            "total_relation": "eq",
         },
         "time_range": {"start": start_time.isoformat(), "end": now.isoformat(), "hours": hours},
     }
@@ -120,13 +131,24 @@ def get_timeline(
 
 @router.get("/recent-alerts")
 def get_recent_alerts(
+    hours: int = Query(24, ge=1, le=720),
     size: int = Query(20, ge=1, le=100),
 ):
     client = get_client()
+    now = datetime.now(timezone.utc)
+    start_time = now - timedelta(hours=hours)
 
+    # match_all ignored the dashboard's time-range selector entirely: picking
+    # "1h" showed "Total Alerts: 0" above rows from days ago.
     query = {
         "size": size,
-        "query": {"match_all": {}},
+        "query": {
+            "bool": {
+                "must": [
+                    {"range": {"@timestamp": {"gte": start_time.isoformat(), "lte": now.isoformat()}}}
+                ]
+            }
+        },
         "sort": [{"@timestamp": {"order": "desc"}}],
         "_source": [
             "@timestamp",

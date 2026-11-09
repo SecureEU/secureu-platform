@@ -37,20 +37,31 @@ public class AlertServiceImpl implements AlertService {
     @Value("${spring.dtm.numberOfDays:180}")
     private String numberOfDays;
 
+    /**
+     * Upper bound for the in-memory de-duplication window. Without it alertModelList grew by one
+     * entry per distinct alert for the lifetime of the process and was never trimmed.
+     */
+    private static final int MAX_TRACKED_ALERTS = 5000;
+
     @Override
     public void collect(AlertEventModel alertModel, StixModelAlert stixModelAlert) {
 
-        alertModelList.add(alertModel);
+        // Look for an earlier occurrence BEFORE adding this one. Adding first made the alert match
+        // itself, so the count=1 initialisation never ran; and because persist() writes the
+        // incoming model, every repeat was stored with that model's count (0) while the increment
+        // went to the list entry instead.
         AlertEventModel alertEventModel = getAlertEventModel(alertModelList, alertModel);
-        if(alertModel.getCount() == null){
-            alertModel.setCount(0L);
-        }
         if (alertEventModel==null) {
             alertModel.setCount(1L);
+            if (alertModelList.size() >= MAX_TRACKED_ALERTS) {
+                alertModelList.remove(0);
+            }
             alertModelList.add(alertModel);
         }else{
             alertEventModel.setTimestamp(alertModel.getTimestamp());
-            alertEventModel.setCount(alertEventModel.getCount()+1);
+            Long previous = alertEventModel.getCount()==null?0L:alertEventModel.getCount();
+            alertEventModel.setCount(previous+1);
+            alertModel.setCount(alertEventModel.getCount());
         }
 
         this.persist(alertModel, stixModelAlert);
@@ -198,13 +209,16 @@ public class AlertServiceImpl implements AlertService {
         }else{
             for (AlertEventModel alertEventModel : alertModelList) {
                 if(metricModel.getAlert() != null && alertEventModel.getAlert() != null && metricModel.getAlert().getMetadata() !=null){
+                    // A list entry whose alert carries no metadata used to blow up on
+                    // getMetadata().getSignatureSeverity()[0] and the incoming alert was then
+                    // dropped by the listener's poison handler.
                     if (equals(alertEventModel.getHost(), metricModel.getHost()) &&
                             equals(alertEventModel.getSrcIp(), metricModel.getSrcIp()) &&
                             equals(alertEventModel.getSrcPort(), metricModel.getSrcPort()) &&
                             equals(alertEventModel.getDestIp(), metricModel.getDestIp()) &&
                             equals(alertEventModel.getDestPort(), metricModel.getDestPort()) &&
                             equals(alertEventModel.getAlert().getSignature(), metricModel.getAlert().getSignature()) &&
-                            equals(alertEventModel.getAlert().getMetadata().getSignatureSeverity()[0], metricModel.getAlert().getMetadata().getSignatureSeverity()[0])) {
+                            equals(firstSignatureSeverity(alertEventModel), firstSignatureSeverity(metricModel))) {
                         return alertEventModel;
                     }
                 }
@@ -212,6 +226,17 @@ public class AlertServiceImpl implements AlertService {
         }
        return null;
 
+    }
+
+    private String firstSignatureSeverity(AlertEventModel alertEventModel) {
+        if (alertEventModel.getAlert()==null || alertEventModel.getAlert().getMetadata()==null) {
+            return null;
+        }
+        String[] signatureSeverity = alertEventModel.getAlert().getMetadata().getSignatureSeverity();
+        if (signatureSeverity==null || signatureSeverity.length==0) {
+            return null;
+        }
+        return signatureSeverity[0];
     }
 
     private boolean equals(String item1, String item2) {

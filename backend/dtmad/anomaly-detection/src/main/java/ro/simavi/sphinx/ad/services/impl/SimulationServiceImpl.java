@@ -21,7 +21,7 @@ import ro.simavi.sphinx.ad.kernel.enums.AdTools;
 import ro.simavi.sphinx.ad.kernel.hbase.AdmlHBaseRDD;
 import ro.simavi.sphinx.ad.model.simulation.AlgorithmSimulationModel;
 import ro.simavi.sphinx.ad.model.simulation.SflowTestedAlgorithm;
-//import ro.simavi.sphinx.ad.scala.kernel.SFlowMain;
+import ro.simavi.sphinx.ad.scala.kernel.SFlowMain;
 import ro.simavi.sphinx.ad.services.AdConfigService;
 import ro.simavi.sphinx.ad.services.MessagingSystemService;
 import ro.simavi.sphinx.ad.services.SimulationService;
@@ -100,7 +100,11 @@ public class SimulationServiceImpl implements SimulationService {
             return algorithmSimulationModels;
         }
         for (String pathname : pathnames) {
-            algorithmSimulationModels.add(new AlgorithmSimulationModel(pathname, pathname));
+            // SimulationController.execute() appends ".csv" to whatever it is handed, so the name
+            // published here must NOT already carry the extension: "test_x.csv" came back as
+            // "test_x.csv.csv", which no file matches, and the run reported 0 alerts found.
+            String code = pathname.substring(0, pathname.length() - ".csv".length());
+            algorithmSimulationModels.add(new AlgorithmSimulationModel(code, code));
         }
 
         return algorithmSimulationModels;
@@ -372,11 +376,13 @@ public class SimulationServiceImpl implements SimulationService {
         // 0. clear hbase
         AdmlHBaseRDD admlHBaseRDD = AdmlHBaseRDD.getInstance();
         if (!admlHBaseRDD.isOk()) {
-            logger.error("Hbase clear!");
-            return 0;
+            // Returning 0 here reported "0 alerts found" for what is really "HBase is unreachable".
+            throw new IllegalStateException("simulation aborted: HBase is not reachable, nothing was run");
         }
         //  sau din hbase shell:
         // truncate 'adml_sflows'
+        logger.warn("simulation [{}] is about to TRUNCATE adml_sflows and adml_histograms - "
+                + "every flow and histogram previously collected is discarded", file);
         admlHBaseRDD.truncateAdmlFlows("adml_sflows");
         admlHBaseRDD.truncateAdmlFlows("adml_histograms");
 
@@ -399,7 +405,9 @@ public class SimulationServiceImpl implements SimulationService {
             logger.info("=====================Duration (populateHBaseFromCSV):"+(end-start));
         }
         if (!ok){
-            return 0;
+            // Same masquerade as above: no input loaded is a failure, not a result of zero alerts.
+            throw new IllegalStateException("simulation aborted: could not load " + file
+                    + " (check ad.adml.simulation.path and the CSV name)");
         }
 
         // 7. Run Scala:
@@ -408,9 +416,12 @@ public class SimulationServiceImpl implements SimulationService {
 
         config = overrideConfig(file, config);
 
-        //SFlowMain sFlowMain = new SFlowMain();
-        //int count = sFlowMain.run(config, sparkContext, messagingSystemService,hbaseZookeeperQuorum, hbaseZookeeperClientPort );
-        int count = 0;
+        // Commented out, this returned a hardcoded 0 that the UI rendered as a successful run with
+        // no findings. SFlowMain is compiled into this module (scala-maven-plugin runs before
+        // javac), so the real run is restored; if it cannot run, the exception reaches
+        // SimulationController and is reported as a failure instead of as "0 alerts".
+        SFlowMain sFlowMain = new SFlowMain();
+        int count = sFlowMain.run(config, sparkContext, messagingSystemService, hbaseZookeeperQuorum, hbaseZookeeperClientPort);
         return count ;
     }
 

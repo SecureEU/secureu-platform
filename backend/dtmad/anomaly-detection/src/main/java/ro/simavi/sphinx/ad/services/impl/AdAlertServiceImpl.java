@@ -10,6 +10,7 @@ import ro.simavi.sphinx.ad.jpa.repositories.AdAlertRepository;
 import ro.simavi.sphinx.ad.services.AdAlertService;
 import ro.simavi.sphinx.model.event.alertStix.StixModelAlert;
 import ro.simavi.sphinx.ad.entities.AlertEntity;
+import ro.simavi.sphinx.util.FormatHelper;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -71,7 +72,7 @@ public class AdAlertServiceImpl implements AdAlertService {
 
         AlertEntity alertEntity = new AlertEntity();
         String time = stixModelAlert.getObjects().get(0).getCreated();
-        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withLocale(Locale.ENGLISH);
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern(FormatHelper.STIX_TIMESTAMP).withLocale(Locale.ENGLISH);
         LocalDateTime dateTime = LocalDateTime.parse(time, formatter);
 
         alertEntity.setTimestamp(dateTime);

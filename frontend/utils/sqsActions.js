@@ -24,8 +24,11 @@ export const fetchDashboardSummary = (hours = 24) =>
 export const fetchTimeline = (hours = 24) =>
   fetchJSON(`/dashboard/timeline?hours=${hours}`)
 
-export const fetchRecentAlerts = (size = 30) =>
-  fetchJSON(`/dashboard/recent-alerts?size=${size}`)
+// `hours` is not optional in practice: both recent-* tables sit directly under
+// cards counted over the selected window, and querying them without it put rows
+// from days ago above a "Total Alerts: 0".
+export const fetchRecentAlerts = (hours = 24, size = 30) =>
+  fetchJSON(`/dashboard/recent-alerts?hours=${hours}&size=${size}`)
 
 export const fetchTopAttackers = (hours = 24, size = 10) =>
   fetchJSON(`/dashboard/top-attackers?hours=${hours}&size=${size}`)
@@ -45,5 +48,5 @@ export const fetchFlowStats = (hours = 24) =>
 export const fetchEtAlertStats = (hours = 24) =>
   fetchJSON(`/et-alerts/stats?hours=${hours}`)
 
-export const fetchRecentEtAlerts = (size = 30) =>
-  fetchJSON(`/et-alerts/recent?size=${size}`)
+export const fetchRecentEtAlerts = (hours = 24, size = 30) =>
+  fetchJSON(`/et-alerts/recent?hours=${hours}&size=${size}`)

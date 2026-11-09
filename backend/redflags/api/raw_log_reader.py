@@ -5,6 +5,55 @@ from typing import List, Dict, Optional, Any
 from datetime import datetime
 from collections import deque
 
+
+def normalize_log(log: Dict[str, Any]) -> Dict[str, Any]:
+    """Add the flat keys the dashboard reads to one filebeat document.
+
+    filebeat/filebeat.yml sets `fields_under_root: false`, so log_type and
+    source_host are nested under `fields`, the source file is at `log.file.path`
+    and the collection time is `@timestamp`. The reader filtered on the nested
+    paths but returned the document verbatim, while the dashboard read
+    `log.source_host`, `log.log_type`, `log.file_path` and `log.timestamp` at the
+    root - all undefined. That is why the Source Host dropdown only ever offered
+    "All Hosts", expanded rows showed two blank badges and a blank timestamp, and
+    Export JSON emitted nothing but the message, yet typing a host into the
+    filter still worked: only the frontend was reading the wrong level.
+
+    Normalising here rather than teaching the frontend the nested paths keeps one
+    shape for every consumer of /raw-logs/recent. The keys are added, never
+    replaced: a document that already carries them at the root (filebeat
+    configured with fields_under_root, say) is left as it is.
+
+    Verified against a real document from the redflags_aggregated_logs volume:
+      @timestamp, fields.log_type, fields.source_host, log.file.path
+    """
+    if not isinstance(log, dict):
+        return log
+
+    fields = log.get("fields")
+    if not isinstance(fields, dict):
+        fields = {}
+
+    log_file = log.get("log")
+    if isinstance(log_file, dict):
+        file_path = (log_file.get("file") or {}).get("path")
+    else:
+        file_path = None
+
+    flat = {
+        "log_type": fields.get("log_type"),
+        "source_host": fields.get("source_host"),
+        "file_path": file_path,
+        "timestamp": log.get("@timestamp"),
+    }
+
+    normalized = dict(log)
+    for key, value in flat.items():
+        if normalized.get(key) is None and value is not None:
+            normalized[key] = value
+
+    return normalized
+
 class RawLogReader:
     def __init__(self, log_dir):
         self.log_dir = log_dir
@@ -93,7 +142,7 @@ class RawLogReader:
             if source_host and fields.get("source_host") != source_host:
                 continue
 
-            filtered_logs.append(log)
+            filtered_logs.append(normalize_log(log))
 
             if len(filtered_logs) >= n:
                 break

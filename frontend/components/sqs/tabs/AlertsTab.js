@@ -14,10 +14,10 @@ export default function AlertsTab({ data }) {
     <>
       <h2 className="text-lg font-semibold text-gray-700 mb-4">MIRAI Alerts</h2>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        <StatCard title="Total Alerts" value={data.alertStats?.total} color="blue" />
+        <StatCard title="Total Alerts" value={data.alertStats?.total} relation={data.alertStats?.total_relation} color="blue" />
         <StatCard title="Unique Sources" value={data.summary?.alerts?.unique_sources} color="green" />
         <StatCard title="Unique Targets" value={data.summary?.alerts?.unique_targets} color="yellow" />
-        <StatCard title="Categories" value={data.alertStats?.by_category?.length} color="purple" />
+        <StatCard title="Categories" value={data.alertStats?.unique_categories} color="purple" />
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-6">
@@ -27,7 +27,7 @@ export default function AlertsTab({ data }) {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-6">
-        <ProtocolChart data={data.alertStats?.by_protocol} />
+        <ProtocolChart data={data.alertStats?.by_protocol} otherCount={data.alertStats?.by_protocol_other} />
         <DestPortChart data={data.alertStats?.by_dest_port} />
         <TopTable title="Top Source IPs" data={data.alertStats?.top_src_ips} keyLabel="IP Address" valueLabel="Events" />
       </div>
@@ -39,10 +39,10 @@ export default function AlertsTab({ data }) {
 
       <h2 className="text-lg font-semibold text-gray-700 mb-4 pt-4 border-t border-gray-200">Emerging Threats (ET) Alerts</h2>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        <StatCard title="ET Alerts" value={data.etAlertStats?.total} color="purple" />
-        <StatCard title="Categories" value={data.etAlertStats?.by_category?.length} color="blue" />
-        <StatCard title="Signatures" value={data.etAlertStats?.by_signature?.length} color="green" />
-        <StatCard title="Protocols" value={data.etAlertStats?.by_proto?.length} color="yellow" />
+        <StatCard title="ET Alerts" value={data.etAlertStats?.total} relation={data.etAlertStats?.total_relation} color="purple" />
+        <StatCard title="Categories" value={data.etAlertStats?.unique_categories} color="blue" />
+        <StatCard title="Signatures" value={data.etAlertStats?.unique_signatures} color="green" />
+        <StatCard title="Protocols" value={data.etAlertStats?.unique_protos} color="yellow" />
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-6">

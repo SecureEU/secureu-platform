@@ -93,6 +93,15 @@ public class KafkaMessagingSystemServiceImpl implements MessagingSystemService {
 
     @Override
     public void sendAlert(AlertEventModel alertModel) {
+        // Alerts DTM raises itself carry the Jackson subtype name in event_type
+        // ("BlackWebAlertModel", ...) because that property IS the polymorphic discriminator the
+        // DTM consumer deserialises by - it cannot be changed to "alert". Downstream consumers of
+        // dtm-alert route on event_type == "alert" (sqs/logstash/pipeline/kafka-to-opensearch.conf)
+        // and so filed these as plain Suricata events, where no alert reader can find them. Mark
+        // them the way the Suricata pipeline marks its own alerts instead.
+        if (alertModel!=null && alertModel.getEventKind()==null) {
+            alertModel.setEventKind("alert");
+        }
         alertKafkaTemplate.send(topicAlert, alertModel);
     }
 
