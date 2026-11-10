@@ -97,9 +97,17 @@ export default function UnifiedDashboard() {
     setLoading(true)
     try {
       // Fetch pentest scans, SIEM agents, and SIEM alerts in parallel
-      const [scansRes, exploitRes, orgsData, agentsData] = await Promise.all([
+      const [scansRes, overviewRes, exploitRes, orgsData, agentsData] = await Promise.all([
         apiFetch(`${PENTEST_API_URL}/scans`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
           .then(r => r.ok ? r.json() : []).catch(() => []),
+        // The severity split comes from the pentest overview, which counts the
+        // nmap/vulners findings by CVSS band alongside ZAP's riskdesc. Counting
+        // ZAP here instead - which is what this did - left every vulners finding
+        // out of the chart: on the clone-1 install that was 4,738 of 4,827
+        // findings, so the pie showed 93 and put Critical at 1% while the
+        // pentest page showed 4,827 and Critical at 19%.
+        apiFetch(`${PENTEST_API_URL}/overview`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
+          .then(r => r.ok ? r.json() : null).catch(() => null),
         // Exploitation results used to be left out of the vulnerability count
         // entirely, so a target with several excellent-rated exploits available
         // still showed "Critical 0, High 0".
@@ -149,14 +157,17 @@ export default function UnifiedDashboard() {
       const activeScans = scans.filter(s => s.status === 'running').length
       let vulnCounts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 }
 
-      scans.forEach(scan => {
-        const sites = scan.zdata?.site
-        if (!sites || !Array.isArray(sites)) return
-        sites.flatMap(s => s.alerts || []).forEach(alert => {
-          const risk = alert.riskdesc?.toLowerCase().split(' ')[0]
-          if (risk === 'informational') vulnCounts.info++
-          else if (vulnCounts[risk] !== undefined) vulnCounts[risk]++
-        })
+      // Severity bands straight from the overview document, which already sums
+      // the nmap/vulners findings (by CVSS band) and the ZAP alerts (by
+      // riskdesc). Re-counting either of them here would double them.
+      const overviewDoc = Array.isArray(overviewRes) ? overviewRes[0] : overviewRes
+      ;(overviewDoc?.graphs?.vulnerabilities || []).forEach(bucket => {
+        const band = bucket.riskdesc?.toLowerCase()
+        const count = Number(bucket.count) || 0
+        if (band === 'informational') vulnCounts.info += count
+        else if (vulnCounts[band] !== undefined) vulnCounts[band] += count
+        // "Unknown" (an unparseable CVSS) is deliberately not plotted: it is a
+        // data-quality signal, not a severity.
       })
 
       // ZAP's riskdesc only ever says High/Medium/Low/Informational, so with
