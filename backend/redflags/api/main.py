@@ -13,36 +13,53 @@ import os
 import psycopg2
 import psycopg2.pool
 
+import platform_auth
+
 from database import db
 from drain_analysis import drain_analyzer
 from raw_log_reader import raw_log_reader
 
 logger = logging.getLogger("redflags.api")
 
+# Default-deny every route. Passed to the constructor, not appended later:
+# FastAPI copies router-level dependencies into each route as it is registered,
+# so a dependency added after the route decorators would miss every one of them.
+#
+# Every route here reads: nothing deletes, overwrites or starts a scan, so none
+# is admin-gated. /analyze/templates is a POST but only re-parses incidents
+# already in the database, bounded by max_logs.
+#
+# Nothing is exempt: this service has no health endpoint, and `/` lists the API
+# surface rather than reporting liveness.
+#
+# Reads JWT_SECRET at import, so uvicorn fails to start without it. This also
+# replaces the API-key check that was commented out below - the contract forbids
+# a second token type, so the user JWT is the only credential here.
+_auth = platform_auth.fastapi_dependency("redflags")
+
 app = FastAPI(
     title = "Red Flags API",
     description = "REST API for querying security incidents detected.",
     version = "1.0.0",
-    docs_url = "/docs",
-    redoc_url = "/redoc"
+    dependencies = [_auth],
+    # The interactive docs and the schema they read are served by routes that
+    # app-level dependencies do not cover - verified, they answer 200 without a
+    # token - so leaving them on would publish the full endpoint map of an
+    # otherwise authenticated service.
+    docs_url = None,
+    redoc_url = None,
+    openapi_url = None
 )
+platform_auth.install_fastapi_errors(app)
 
-origins = [
-    "http://localhost",
-    "http://127.0.0.1",
-    "http://localhost:3000",
-    "http://localhost:7274",
-    "http://192.168.6.123:7274",
-    "https://redflags.iee.ihu.gr",
-    "https://api.redflags.iee.ihu.gr",
-    "https://ventricular-ariah-burly.ngrok-free.dev",
-]
+# Was a hardcoded list carrying origins from the upstream project's own
+# deployment (iee.ihu.gr, an ngrok tunnel), which have no business being trusted
+# by a customer install. DASHBOARD_ORIGIN comes from start.sh.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,   
-    allow_credentials=True,
-    allow_methods=["*"],     
-    allow_headers=["*"],
+    allow_origins=platform_auth.dashboard_origins(),
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "ngrok-skip-browser-warning"],
 )
 
 # Limit request rate
@@ -59,13 +76,9 @@ LogType = Literal["system", "web", "application"]
 HOSTNAME_PATTERN = r"^[A-Za-z0-9._:-]+$"
 MAX_INCIDENT_ID = 2147483647  # security_incidents.id is a 32-bit serial
 
-# API key authentication
-#API_KEY = os.getenv("API_KEY", None)
-
-#def verify_api_key(x_api_key):
-#    if API_KEY and x_api_key != API_KEY:
-#        raise HTTPException(status_code = 401, detail = "Invalid or missing API key")
-#    return True
+# The commented-out API key check that used to sit here is gone: every route is
+# now behind the platform JWT (see _auth above), and the contract forbids adding
+# a second token type or a per-service shared key alongside it.
 
 
 def backend_error(exc: Exception, what: str) -> HTTPException:
@@ -84,7 +97,6 @@ def root(request: Request):
         "service": "Red Flags API",
         "version": "1.0.0",
         "status": "running",
-        "docs": "/docs",
         "endpoints": {
             "incidents": "/incidents",
             "statistics": "/statistics"

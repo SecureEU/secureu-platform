@@ -4,6 +4,13 @@ set -e
 # =============================================================================
 # SEUXDR Docker Setup Script
 # Automates the deployment of SEUXDR (Host-Based Intrusion Detection System)
+#
+# STANDALONE INSTALLER - for deploying SEUXDR on its own.
+# As part of the SECUR-EU platform, backend/start.sh does this instead (it seeds
+# manager.yaml and localhost.ext from their .example files and patches the host
+# IP into both), so do NOT run this script on a platform install: it asks for
+# ports and hostnames start.sh already decided and rewrites docker-compose.yml
+# and Dockerfile in place.
 # =============================================================================
 
 # Get script directory
@@ -396,6 +403,14 @@ IP.1 = $SERVER_IP"
 
 update_manager_yaml() {
     print_step "Updating manager/manager.yaml..."
+
+    # manager.yaml is generated, not tracked: only manager.yaml.example is in git (backend/start.sh
+    # does the same seeding). On a fresh clone every sed_inplace below used to fail on a file that
+    # was not there and, under `set -e`, aborted the whole script halfway through configuration.
+    if [ ! -f "manager/manager.yaml" ]; then
+        cp "manager/manager.yaml.example" "manager/manager.yaml"
+        print_success "Generated manager/manager.yaml from manager.yaml.example"
+    fi
 
     # Use sed to update the manager.yaml file
     # Update tls_server and mtls_server to 0.0.0.0 (bind to all interfaces inside container)

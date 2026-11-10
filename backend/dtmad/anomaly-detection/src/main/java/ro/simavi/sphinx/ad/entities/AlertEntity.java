@@ -19,7 +19,10 @@ import java.time.LocalDateTime;
 @SequenceGenerator(name = "SEQ_GEN", sequenceName = "SEQ_ALERTS", allocationSize = 1)
 public class AlertEntity extends SphinxEntity {
 
-    @JsonFormat(pattern = ("yyyy/MM/dd HH:mm:ss"))
+    // No parentheses around the value: this module is compiled by scala-maven-plugin, whose
+    // Java parser (scala-compiler 2.12.18) rejects a parenthesised annotation element with
+    // "illegal start of type". Identical to javac's reading of the old form.
+    @JsonFormat(pattern = "yyyy/MM/dd HH:mm:ss")
     @JsonSerialize(using = LocalDateTimeSerializer.class)
     @Column(name = "TIMESTAMP", nullable = false, columnDefinition = "TIMESTAMP")
     private LocalDateTime timestamp;

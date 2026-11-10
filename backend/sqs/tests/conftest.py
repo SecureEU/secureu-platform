@@ -20,6 +20,20 @@ SQS_ROOT = os.path.dirname(HERE)
 if SQS_ROOT not in sys.path:
     sys.path.insert(0, SQS_ROOT)
 
+# backend/_shared holds the canonical platform_auth.py and the auth test
+# helpers. Test-only: not inside any image, but these tests run from the
+# repository, where it exists.
+SHARED_ROOT = os.path.join(os.path.dirname(SQS_ROOT), "_shared")
+if SHARED_ROOT not in sys.path:
+    sys.path.insert(0, SHARED_ROOT)
+
+import auth_test_helpers  # noqa: E402
+
+# app.main reads JWT_SECRET at import and refuses to build the app without it.
+os.environ.setdefault("JWT_SECRET", auth_test_helpers.SECRET)
+os.environ.setdefault("AUTH_ENFORCED", "true")
+os.environ.setdefault("DASHBOARD_ORIGIN", "http://dashboard.test:3000")
+
 
 class FakeClient:
     """Stands in for an OpenSearch client and records what it was asked."""
@@ -76,6 +90,22 @@ def client_factory(monkeypatch):
 
 @pytest.fixture
 def api():
+    """Authenticated by default.
+
+    Every route needs a token now, and none of them is admin-gated, so the
+    default client carries a normal-user token rather than making each of the
+    existing tests grow a headers= argument. test_auth.py builds its own
+    unauthenticated client for the refusals.
+    """
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    return TestClient(app, headers=auth_test_helpers.user_headers())
+
+
+@pytest.fixture
+def anonymous_api():
+    """No Authorization header at all."""
     from fastapi.testclient import TestClient
     from app.main import app
 

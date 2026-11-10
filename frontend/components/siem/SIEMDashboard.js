@@ -34,19 +34,20 @@ import {
   LineChart,
   Line
 } from 'recharts';
+import { apiFetch } from '@/utils/apiFetch';
 
 const SEUXDR_PROXY = '/api/seuxdr';
 
 // --- API helpers ---
 
 async function seuxdrGet(endpoint) {
-  const res = await fetch(`${SEUXDR_PROXY}?endpoint=${encodeURIComponent(endpoint)}`);
+  const res = await apiFetch(`${SEUXDR_PROXY}?endpoint=${encodeURIComponent(endpoint)}`);
   if (!res.ok) throw new Error(`GET ${endpoint}: ${res.status}`);
   return res.json();
 }
 
 async function seuxdrPost(endpoint, body = {}) {
-  const res = await fetch(`${SEUXDR_PROXY}?endpoint=${encodeURIComponent(endpoint)}`, {
+  const res = await apiFetch(`${SEUXDR_PROXY}?endpoint=${encodeURIComponent(endpoint)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -274,7 +275,7 @@ const AgentsTable = ({ agents, organizations, onActivate, onDeactivate, loading,
         downloadParams.append('distro', genForm.distro);
       }
 
-      const downloadRes = await fetch(`${SEUXDR_PROXY}?${downloadParams.toString()}`);
+      const downloadRes = await apiFetch(`${SEUXDR_PROXY}?${downloadParams.toString()}`);
       if (!downloadRes.ok) {
         throw new Error('Agent generated but download failed');
       }

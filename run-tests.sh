@@ -43,23 +43,26 @@ run "redflags (pytest)"   "backend/redflags/api" python3 -m pytest tests/ -q
 run "darkweb (pytest)"    "backend/darkweb"    python3 -m pytest tests/ -q
 
 # --- Java -----------------------------------------------------------------
-# sphinx-common MUST be installed first. Without it both modules compile against
-# whatever jar is already in ~/.m2 and silently test the OLD behaviour - which is
-# exactly how a change to FormatHelper once "passed" 18 tests without being
-# compiled in. Requires JDK 17 (Spark fails on 21) and SPARK_LOCAL_IP.
+# sphinx-common and database MUST be installed first. Without them both modules
+# compile against whatever jar is already in ~/.m2 and silently test the OLD
+# behaviour - which is exactly how a change to FormatHelper once "passed" 18
+# tests without being compiled in. Requires JDK 17 (Spark fails on 21) and
+# SPARK_LOCAL_IP.
 export SPARK_LOCAL_IP="${SPARK_LOCAL_IP:-127.0.0.1}"
-run "sphinx-common (install)" "backend/dtmad/sphinx-common" mvn -q install -DskipTests
-run "data-traffic-monitoring" "backend/dtmad/data-traffic-monitoring" mvn -q test
+run "sphinx-common+database (install)" "backend/dtmad" mvn -q install -DskipTests -pl sphinx-common,database
 
-# anomaly-detection loads a full Spring context: 13 of its 18 tests error out in
-# Liquibase without Postgres on :8432 and HBase. That is pre-existing, not a
-# regression - but it means the module cannot pass here, so it is not counted as
-# required unless --all was asked for.
-if [ "$RUN_ALL" = "1" ]; then
-  run "anomaly-detection" "backend/dtmad/anomaly-detection" mvn -q test
-else
-  skip+=("anomaly-detection (needs Postgres:8432 + HBase; use --all)")
-fi
+# `clean test`, not `test`: Maven does not delete the .class file of a test
+# whose source has been removed, so a stale target/test-classes keeps running
+# tests that no longer exist in the tree - deleting eight dead test classes here
+# still ran all eight until the target directory was cleaned.
+run "data-traffic-monitoring" "backend/dtmad/data-traffic-monitoring" mvn -q clean test
+
+# anomaly-detection used to be excluded: 13 of its 18 test methods errored out,
+# because 8 of its 12 test classes were developer scratch programs behind
+# @SpringBootTest that needed Postgres on :8432 and HBase. Those 8 are deleted
+# and SFlowScalaTest is @Disabled with its infrastructure requirements stated,
+# so the module is an ordinary required suite again and needs nothing running.
+run "anomaly-detection" "backend/dtmad/anomaly-detection" mvn -q clean test
 
 # --- Frontend --------------------------------------------------------------
 # test:unit is node:test with no browser. test:e2e:hermetic stubs every backend

@@ -1,5 +1,3 @@
-version: '3.9'
-
 # Container log rotation. Without this, /var/lib/docker/containers/*/*-json.log
 # grows without bound for every service here (cleanup-logs.sh does not touch
 # Docker's own logs) and is a recurring cause of a full disk.

@@ -9,6 +9,7 @@ import (
 	"SEUXDR/manager/api/messageprocessor"
 	"SEUXDR/manager/api/opensearchservice"
 	"SEUXDR/manager/api/versioninitservice"
+	"SEUXDR/manager/auth"
 	"SEUXDR/manager/crons"
 	"SEUXDR/manager/db"
 	"SEUXDR/manager/handlers"
@@ -32,6 +33,14 @@ func main() {
 		err      error
 		dbClient db.DBClient
 	)
+
+	// Before the database, the certificates and the listeners: a deployment
+	// without a secret must fail here rather than come up serving the whole
+	// dashboard API - including POST /api/agent/deactivate - unauthenticated.
+	verifier, err := auth.Load()
+	if err != nil {
+		log.Fatalf("seuxdr manager: %v", err)
+	}
 
 	config := conf.GetConfigFunc()()
 
@@ -172,7 +181,7 @@ func main() {
 		h.SetMessageProcessor(messagePr)
 	}
 
-	m := middlewares.NewMiddleware(dbClient.DB)
+	m := middlewares.NewMiddleware(dbClient.DB, verifier)
 
 	router := routes.InitializeTLSRoutes(h, m, config)
 

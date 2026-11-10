@@ -327,15 +327,34 @@ fi
 info "Frontend built"
 
 # ──────────────────────────────────────────────
-# 6. Verify pentest binary
+# 6. Build the pentest server
 # ──────────────────────────────────────────────
-info "[6/7] Checking pre-built binaries..."
-if [ -f "$BACKEND_DIR/pentest/bin/server" ]; then
+# This step used to only chmod a 16 MB binary committed to git, and nothing in
+# the repo ever rebuilt it. Every change to the Go sources was therefore inert
+# on a real deployment until someone remembered to rebuild by hand and commit
+# the blob - which is how the pentest service kept running old code, including
+# while it had no authentication at all. Build from source when a toolchain is
+# present; fall back to the committed binary so hosts without Go still install.
+info "[6/7] Building the pentest server..."
+if command -v go >/dev/null 2>&1; then
+    if (cd "$BACKEND_DIR/pentest" && go build -o bin/server ./server); then
+        chmod +x "$BACKEND_DIR/pentest/bin/server"
+        info "Pentest server built from source ($(go version | awk '{print $3}'))"
+    else
+        warn "Pentest server failed to build from source - see the output above."
+        if [ -f "$BACKEND_DIR/pentest/bin/server" ]; then
+            chmod +x "$BACKEND_DIR/pentest/bin/server"
+            warn "Falling back to the committed binary, which may be older than these sources."
+        else
+            error "No pentest binary and the build failed; pentest scans cannot run."
+        fi
+    fi
+elif [ -f "$BACKEND_DIR/pentest/bin/server" ]; then
     chmod +x "$BACKEND_DIR/pentest/bin/server"
-    info "Pentest server binary found"
+    warn "Go toolchain not found - using the committed binary, which may be older than the sources."
 else
-    warn "Pentest binary not found at $BACKEND_DIR/pentest/bin/server"
-    warn "Pentest scans will not work. Rebuild with: cd backend/pentest && go build -o bin/server ./server"
+    warn "Pentest binary not found at $BACKEND_DIR/pentest/bin/server and Go is not installed."
+    warn "Pentest scans will not work. Install Go, or build elsewhere with: cd backend/pentest && go build -o bin/server ./server"
 fi
 
 # redflags/.env is no longer tracked (it shipped a hardcoded Postgres password).

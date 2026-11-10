@@ -94,6 +94,22 @@ tar -O -xvf wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt | aw
     END { print "INDEXER_USERNAME=" username "\nINDEXER_PASSWORD=" password }
 ' > /seuxdr/manager/.env
 
+# Authentication settings (AUTH-CONTRACT.md). The manager refuses to start
+# without JWT_SECRET, and systemd hands it this file through
+# EnvironmentFile=-/seuxdr/manager/.env (written further down). They have to be
+# appended here rather than by the caller afterwards, because the awk above
+# truncates this file with `>` and because the `systemctl restart` at the end of
+# this script starts the manager immediately.
+#
+# backend/start.sh passes the values in with `docker exec -e NAME` (no value on
+# the command line, so the secret never reaches a process listing).
+{
+    printf 'JWT_SECRET=%s\n' "${JWT_SECRET:?JWT_SECRET is not set - run SEUXDR via backend/start.sh, which sources gen-secrets.sh}"
+    printf 'AUTH_ENFORCED=%s\n' "${AUTH_ENFORCED:-true}"
+    printf 'DASHBOARD_ORIGIN=%s\n' "${DASHBOARD_ORIGIN:-http://localhost:3000}"
+} >> /seuxdr/manager/.env
+chmod 600 /seuxdr/manager/.env
+
 if ! grep -q '<location>/var/seuxdr/manager/queue/*.log</location>' /var/ossec/etc/ossec.conf; then
     awk '
     /<\/ossec_config>/ {

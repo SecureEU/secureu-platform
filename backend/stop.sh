@@ -31,6 +31,10 @@ export MONGO_PASSWORD="${MONGO_PASSWORD:-unset-for-teardown}"
 export MSF_DB_PASSWORD="${MSF_DB_PASSWORD:-unset-for-teardown}"
 export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-unset-for-teardown}"
 export REDFLAGS_POSTGRES_PASSWORD="${REDFLAGS_POSTGRES_PASSWORD:-unset-for-teardown}"
+# Same reason: all five Python backends now interpolate ${JWT_SECRET:?...}, so
+# without a placeholder compose would abort before stopping or removing any of
+# them. A teardown never authenticates anything, so the value is irrelevant.
+export JWT_SECRET="${JWT_SECRET:-unset-for-teardown}"
 
 # Stop Java apps
 echo "Stopping DTM & AD Java apps..."

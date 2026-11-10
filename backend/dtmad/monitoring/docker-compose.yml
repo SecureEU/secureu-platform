@@ -38,8 +38,49 @@ services:
       - suricata-logs:/var/log/suricata:ro
       - ./logstash/pipeline:/usr/share/logstash/pipeline:ro
       - ./logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      # Two independent pipelines, not one concatenated config - see the file.
+      - ./logstash/config/pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro
+      # The CSV -> ad-nfstream pipeline. Mounted from DTM's resources rather than copied so the
+      # 90-column CSV schema exists once; DTM's own (unused, skipLocal=true) local-Logstash path
+      # reads the same file. It lands in config/ and not pipeline/ because pipeline/ is itself a
+      # read-only directory mount, and Docker cannot create a nested mountpoint inside one
+      # ("make mountpoint ...: read-only file system"). pipelines.yml points at it by path, so the
+      # directory it sits in carries no meaning.
+      - ../data-traffic-monitoring/src/main/resources/logstash/config/logstashNf.conf:/usr/share/logstash/config/logstashNf.conf:ro
+      # nfstream runs on the HOST (DTM launches features-collect.py), so the CSVs it writes have to
+      # be bind-mounted in. The mount is the PARENT directory, which install.sh creates and chowns
+      # to $REAL_USER, not the nfstream/ subdirectory: Docker creates a missing bind-mount source
+      # as root:root, and this compose file is brought up at start.sh step 2 while DTM only starts
+      # at step 10 - so mounting the subdirectory directly would leave a root-owned directory that
+      # nfstream cannot write into. features-collect.py creates the subdirectory itself.
+      - ${SECUREU_LOG_DIR:-/var/log/secureu}:/secureu-logs:ro
     environment:
-      LS_JAVA_OPTS: "-Xmx256m -Xms256m"
+      # Two pipelines in one JVM; 256m was sized for the Suricata pipeline alone.
+      LS_JAVA_OPTS: "-Xmx512m -Xms512m"
+      # Must agree with dtm.tool.nfstream.csv in data-traffic-monitoring's application.properties
+      # (/var/log/secureu/nfstream/flowNf.csv) or AD receives nothing.
+      NFSTREAM_GLOB: "/secureu-logs/nfstream/*.csv"
+      NFSTREAM_SINCEDB: "/usr/share/logstash/data/since-nfstream.db"
+      # Kafka. start.sh runs a single plaintext broker on localhost:9092 with no SASL, which is
+      # what ANONYMOUS selects; the SASL settings exist for a deployment that fronts Kafka with
+      # one. Every one has a default in the pipeline too, because an unset variable in EITHER
+      # branch aborts the config load and the pipeline silently never starts.
+      KAFKA_BOOTSTRAP_ADDRESS: ${KAFKA_BROKER:-localhost:9092}
+      KAFKA_PROPERTIES_SASL_MECHANISM: ${KAFKA_PROPERTIES_SASL_MECHANISM:-GSSAPI}
+      # PLAINTEXT is what makes the SASL settings below inert; raise it to SASL_SSL (with a
+      # mechanism, JAAS config and truststore) only for a Kafka that is fronted by SASL.
+      KAFKA_PROPERTIES_SECURITY_PROTOCOL: ${KAFKA_PROPERTIES_SECURITY_PROTOCOL:-PLAINTEXT}
+      KAFKA_PROPERTIES_SASL_JAAS_CONFIG: ${KAFKA_PROPERTIES_SASL_JAAS_CONFIG:-}
+      # These two repeat the pipeline's own defaults instead of "". Logstash falls back to
+      # ${VAR:default} only when VAR is UNSET, and compose always sets every key listed here - so
+      # an empty value here wins, and an empty ssl_truststore_location fails plugin validation and
+      # takes the whole nfstream pipeline down even though the ANONYMOUS branch is the one used.
+      FILE_JKS: ${FILE_JKS:-/usr/share/logstash/jdk/lib/security/cacerts}
+      SSL_TRUSTSTORE_PASSWORD: ${SSL_TRUSTSTORE_PASSWORD:-changeit}
+      # Fill the sphinx.* trailer on each flow row, same purpose as tshark's CAPTURE_* below.
+      SPHINX_DTM_INSTANCE_KEY: ${SPHINX_DTM_INSTANCE_KEY:-}
+      SPHINX_DTM_USERNAME: ${CAPTURE_USERNAME:-}
+      SPHINX_DTM_HOSTNAME: ${CAPTURE_HOSTNAME:-}
     depends_on:
       - suricata
     restart: unless-stopped

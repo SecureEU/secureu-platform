@@ -1,0 +1,17 @@
+# Logstash concatenates EVERY *.conf in its pipeline directory into ONE pipeline unless this file
+# says otherwise. Dropping the nfstream config next to the Suricata one without this would have
+# merged both: every Suricata event would also be published to ad-nfstream, and every nfstream CSV
+# row would be run through the Suricata filter and published to dtm-event (its output has no
+# conditional, and the filter's final `else` labels anything unmatched as an event).
+#
+# Two ids, two paths, two independent pipelines. Check them with:
+#   curl -s localhost:9600/_node/pipelines?pretty
+- pipeline.id: suricata
+  path.config: "/usr/share/logstash/pipeline/logstash.conf"
+
+# The CSV -> ad-nfstream leg; the config itself lives with DTM
+# (data-traffic-monitoring/src/main/resources/logstash/config/logstashNf.conf) and is bind-mounted
+# in by docker-compose.yml so there is a single copy of the 90-column CSV schema. It is
+# mounted into config/ because pipeline/ is a read-only directory mount.
+- pipeline.id: nfstream
+  path.config: "/usr/share/logstash/config/logstashNf.conf"

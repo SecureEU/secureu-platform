@@ -45,6 +45,39 @@
             <version>1.18.42</version>
             <optional>true</optional>
         </dependency>
+
+        <!--
+          ro.simavi.sphinx.auth lives here so DTM and AD enforce AUTH-CONTRACT.md through one
+          filter instead of two copies that drift. All three are "provided": both applications
+          already have them on the classpath through spring-boot-starter-web, and the versions
+          below are the ones spring-boot-starter-parent 2.3.0.RELEASE manages there, so nothing
+          new reaches either runtime.
+        -->
+        <dependency>
+            <groupId>javax.servlet</groupId>
+            <artifactId>javax.servlet-api</artifactId>
+            <version>4.0.1</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-web</artifactId>
+            <version>5.2.6.RELEASE</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <!-- OncePerRequestFilter -> GenericFilterBean implements EnvironmentAware -->
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-context</artifactId>
+            <version>5.2.6.RELEASE</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+            <version>1.7.30</version>
+            <scope>provided</scope>
+        </dependency>
     </dependencies>
 
     <build>

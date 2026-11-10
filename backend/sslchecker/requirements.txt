@@ -4,3 +4,7 @@ cryptography==50.0.0
 certifi==2026.10.18
 requests==2.33.0
 gunicorn==23.0.0
+
+# Platform JWT verification (platform_auth.py). Pinned: this is the library
+# that decides whether a request is authenticated.
+PyJWT==2.10.1

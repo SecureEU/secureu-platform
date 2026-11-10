@@ -50,8 +50,12 @@ public class SmConfig {
 
         String oauthClientSecretOld = System.getenv("OAUTH_CLIENT_SECRET");
 
-        logger.info("OAUTH_CLIENT_SECRET[old]="+oauthClientSecretOld);
-        logger.info("OAUTH_CLIENT_SECRET[new]="+oauthClientSecret);
+        // Never log the value: dtm.log / ad.log are served over HTTP by LogController, so a
+        // plaintext secret here was remote credential disclosure. Presence is all that is needed
+        // to tell "no secret" from "wrong secret" when debugging Kafka OAuth.
+        logger.info("OAUTH_CLIENT_SECRET present: env={}, messaging-system={}",
+                oauthClientSecretOld != null && !oauthClientSecretOld.isEmpty(),
+                oauthClientSecret != null && !oauthClientSecret.isEmpty());
 
         Properties properties = System.getProperties();
 

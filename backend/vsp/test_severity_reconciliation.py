@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)  # MODEL_DIR is "static", relative to the working directory.
 sys.path.insert(0, HERE)
 
+import auth_test_helpers  # noqa: E402
 import Vulnerability_Score_Prediction as vsp  # noqa: E402
 
 severity_from_score = vsp.severity_from_score
@@ -41,8 +42,16 @@ class ConstantModel:
 
 @pytest.fixture
 def client():
+    """Authenticated as a normal user.
+
+    /predict and /recalculate need a valid token but not an admin one, so the
+    default client here carries a normal-user token: that is the role these
+    tests are about, and it also keeps them honest about which routes are
+    admin-gated. test_auth.py covers the refusals and the admin routes.
+    """
     vsp.app.config["TESTING"] = True
     with vsp.app.test_client() as c:
+        c.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {auth_test_helpers.token()}"
         yield c
 
 

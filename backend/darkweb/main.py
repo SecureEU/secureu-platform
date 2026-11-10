@@ -10,6 +10,7 @@ from fastapi import FastAPI, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
 import uvicorn
+import platform_auth
 from app.darkweb_search_service import (  # Importing search function from api.py
     EnginesUnavailable,
     SearchIncomplete,
@@ -33,14 +34,46 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(lifespan=lifespan)
+# Default-deny every route. Passed to the constructor, not appended later:
+# FastAPI copies router-level dependencies into each route as it is registered.
+#
+# /search is admin-only. It is the product's whole function, so normal-user was
+# arguable - but it drives Tor for minutes, forks a multiprocessing pool and
+# fetches from remote engines, which is exactly the contract's "starts a scan ... or
+# triggers an outbound fetch" clause, and it is the same property that makes
+# sslchecker's POST /api/scan admin. Two services must not read one clause two
+# ways. To make dark web search available to every logged-in user, delete the
+# admin_paths argument below - nothing else changes.
+#
+# Nothing is exempt: this service has no health endpoint, and start.sh waits on
+# the TCP port rather than polling HTTP.
+#
+# Reads JWT_SECRET at import, so uvicorn fails to start without it.
+_auth = platform_auth.fastapi_dependency(
+    "darkweb", admin_paths=("/search",)
+)
+
+app = FastAPI(
+    lifespan=lifespan,
+    dependencies=[_auth],
+    # app-level dependencies do not cover these - verified, they answer 200
+    # without a token - so leaving them on publishes the endpoint map.
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+platform_auth.install_fastapi_errors(app)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allow all frontend origins (use specific domain in production)
-    allow_credentials=True,
-    allow_methods=["*"],  # Allow all HTTP methods
-    allow_headers=["*"],  # Allow all headers
+    # Explicit origins, never "*". This used to be "*" paired with
+    # allow_credentials=True, which a browser is required to refuse for
+    # credentialed requests but which still handed any page the operator
+    # visited a readable response to an uncredentialed one.
+    # DASHBOARD_ORIGIN comes from start.sh.
+    allow_origins=platform_auth.dashboard_origins(),
+    allow_methods=["GET", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "ngrok-skip-browser-warning"],
 )
 # GET to post POST request
 @app.get("/search")

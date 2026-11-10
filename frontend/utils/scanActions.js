@@ -1,8 +1,9 @@
+import { apiFetch } from './apiFetch';
 const API_BASE_URL = process.env.NEXT_PUBLIC_PENTEST_API_URL || 'http://localhost:3001';
 
 export const fetchScans = async () => {
   try {
-    const response = await fetch(`${API_BASE_URL}/scans`);
+    const response = await apiFetch(`${API_BASE_URL}/scans`);
     if (!response.ok) throw new Error('Failed to fetch scans');
     const data = await response.json();
     return { success: true, data };
@@ -26,7 +27,7 @@ export const createScan = async (scanData) => {
       throw new Error('Missing required web scan parameters');
     }
 
-    const response = await fetch(`${API_BASE_URL}/scans`, {
+    const response = await apiFetch(`${API_BASE_URL}/scans`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(scanData)
@@ -47,7 +48,7 @@ export const createScan = async (scanData) => {
 
 export const getScanStatus = async (scanId) => {
   try {
-    const response = await fetch(`${API_BASE_URL}/scans/${scanId}/status`);
+    const response = await apiFetch(`${API_BASE_URL}/scans/${scanId}/status`);
     if (!response.ok) throw new Error('Failed to fetch scan status');
     const data = await response.json();
     return { success: true, data };
@@ -59,7 +60,7 @@ export const getScanStatus = async (scanId) => {
 
 export const getScanResults = async (scanId) => {
   try {
-    const response = await fetch(`${API_BASE_URL}/scans/${scanId}/results`);
+    const response = await apiFetch(`${API_BASE_URL}/scans/${scanId}/results`);
     if (!response.ok) throw new Error('Failed to fetch scan results');
     const data = await response.json();
     return { success: true, data };
@@ -71,7 +72,7 @@ export const getScanResults = async (scanId) => {
 
 export const startScan = async (scanId) => {
   try {
-    const response = await fetch(`${API_BASE_URL}/scans/${scanId}/start`, {
+    const response = await apiFetch(`${API_BASE_URL}/scans/${scanId}/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' }
     });
@@ -91,7 +92,7 @@ export const startScan = async (scanId) => {
 
 export const stopScan = async (scanId) => {
   try {
-    const response = await fetch(`${API_BASE_URL}/scans/${scanId}/stop`, {
+    const response = await apiFetch(`${API_BASE_URL}/scans/${scanId}/stop`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' }
     });
@@ -107,7 +108,7 @@ export const stopScan = async (scanId) => {
 
 export const deleteScan = async (scanId) => {
   try {
-    const response = await fetch(`${API_BASE_URL}/scans/${scanId}`, {
+    const response = await apiFetch(`${API_BASE_URL}/scans/${scanId}`, {
       method: 'DELETE'
     });
 

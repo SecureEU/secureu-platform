@@ -65,6 +65,15 @@ function fetchInsecureBinary(url, options = {}) {
   })
 }
 
+// The caller's bearer token has to reach the manager: this route is a proxy, and
+// the manager now validates the JWT. Forwarding only Accept/Content-Type meant
+// every SIEM page got a 401 the moment authentication was switched on.
+function forwardAuth(request, headers) {
+  const auth = request.headers.get('authorization')
+  if (auth) headers['Authorization'] = auth
+  return headers
+}
+
 export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url)
@@ -81,7 +90,11 @@ export async function GET(request) {
 
     // Binary download for agent downloads
     if (endpoint === 'download/agent') {
-      const response = await fetchInsecureBinary(targetUrl)
+      // download/agent hands out a compiled agent carrying a tenant's enrolment
+      // credentials, so it must carry the caller's token like everything else.
+      const response = await fetchInsecureBinary(targetUrl, {
+        headers: forwardAuth(request, {}),
+      })
 
       if (!response.ok) {
         return NextResponse.json(
@@ -107,7 +120,7 @@ export async function GET(request) {
     // JSON endpoints
     const response = await fetchInsecure(targetUrl, {
       method: 'GET',
-      headers: { 'Accept': 'application/json' },
+      headers: forwardAuth(request, { 'Accept': 'application/json' }),
     })
 
     if (!response.ok) {
@@ -142,10 +155,10 @@ export async function POST(request) {
 
     const response = await fetchInsecure(targetUrl, {
       method: 'POST',
-      headers: {
+      headers: forwardAuth(request, {
         'Accept': 'application/json',
         'Content-Type': 'application/json',
-      },
+      }),
       body: body ? JSON.stringify(body) : undefined,
     })
 

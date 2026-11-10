@@ -7,3 +7,7 @@ nltk==3.10.4
 joblib==1.5.3
 xgboost==3.1.3
 gunicorn==23.0.0
+
+# Platform JWT verification (platform_auth.py). Pinned: this is the library
+# that decides whether a request is authenticated.
+PyJWT==2.10.1

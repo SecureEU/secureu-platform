@@ -17,7 +17,15 @@
     <artifactId>anomaly-detection</artifactId>
 
     <properties>
-        <scala.version>2.12.11</scala.version>
+        <!-- Must match the Scala that Spark itself was built against (spark-parent_2.12:3.5.8
+             declares scala.version 2.12.18). These three are DIRECT dependencies here, so they
+             beat the version Spark brings in transitively, and 2.12.11's
+             scala.runtime.LambdaDeserializer cannot deserialise a lambda compiled by 2.12.18:
+             every Spark task closure - including Spark's own inside RDD - failed with
+             "IllegalArgumentException: too many arguments" from LambdaMetafactory.altMetafactory,
+             so no RDD operation ran at all. Reproducible outside the test harness, so this was
+             breaking AdmlKMeans and the sflow kernel in production, not just the suite. -->
+        <scala.version>2.12.18</scala.version>
         <hbase.version>2.1.4</hbase.version>
         <!-- Spring Boot 2.3.0 manages netty at 4.1.49, but Spark was moved to
              3.5.7 in the Dependabot sweep and its network layer calls a
@@ -27,6 +35,14 @@
              4.1.96 is what Spark 3.5.7 itself pulls in for the artifacts
              Spring Boot does not manage, so this aligns the whole tree on it. -->
         <netty.version>4.1.96.Final</netty.version>
+        <!-- Same shape of problem as netty above. jackson-core/annotations/databind were bumped to
+             2.18.11 as individual dependencies by the Dependabot sweep, but jackson-module-scala
+             is only reached transitively through Spark and so kept the 2.11.0 that Spring Boot
+             2.3's jackson-bom pins. Spark builds a Scala-module ObjectMapper in the static
+             initialiser of RDDOperationScope, so EVERY RDD operation - every kmeans and sflow run
+             - died with "Scala module 2.11.0 requires Jackson Databind version >= 2.11.0 and <
+             2.12.0". Overriding the bom version moves the whole Jackson tree together. -->
+        <jackson-bom.version>2.18.11</jackson-bom.version>
     </properties>
 
     <dependencies>
@@ -344,6 +360,30 @@
         </pluginManagement>
 
         <plugins>
+            <!-- Spark reaches into sun.nio.ch.DirectBuffer, which JDK 17 does not export: without
+                 these the first JavaSparkContext dies with "IllegalAccessError ... module
+                 java.base does not export sun.nio.ch". start-ad.sh passes exactly this list to the
+                 packaged jar, so the test JVM and the running service agree - a Spark failure in
+                 the suite now means a Spark failure in production, not a missing test flag. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>--add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED</argLine>
+                    <environmentVariables>
+                        <!--
+                          AuthConfig refuses to build without JWT_SECRET, exactly as the contract
+                          requires of the running service. Supplying a throwaway one here keeps the
+                          @SpringBootTest classes failing where they already fail (Liquibase, no
+                          Postgres on :8432) instead of failing earlier for a new reason, so a real
+                          regression is still visible in the error count. It is test-only and is
+                          never read by the packaged application.
+                        -->
+                        <JWT_SECRET>surefire-only-not-a-deployment-secret</JWT_SECRET>
+                    </environmentVariables>
+                </configuration>
+            </plugin>
+
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>

@@ -22,6 +22,28 @@ fi
 # shellcheck source=gen-secrets.sh
 . "$BACKEND_DIR/gen-secrets.sh"
 
+# Fail here rather than let ten services come up with no authentication. Every
+# backend refuses to start without JWT_SECRET (AUTH-CONTRACT.md), and each
+# docker-compose.yml interpolates it mandatorily, so an empty value would stop
+# them one by one with a less obvious message.
+if [ -z "${JWT_SECRET:-}" ]; then
+    echo "Error: JWT_SECRET is empty after sourcing gen-secrets.sh."
+    echo "       Check $BACKEND_DIR/.secrets.env — every backend refuses to start without it."
+    exit 1
+fi
+
+# The browser origin the backends accept over CORS. They used to send
+# Access-Control-Allow-Origin: * alongside credentials, which is reachable from
+# any page the operator happens to have open. A container cannot work out which
+# address users reach the dashboard on, so it is derived here and passed through
+# each compose file. SERVER_IP is install.sh's override for multi-NIC hosts.
+if [ -z "${DASHBOARD_ORIGIN:-}" ]; then
+    _dash_ip="${SERVER_IP:-$(hostname -I | awk '{print $1}')}"
+    DASHBOARD_ORIGIN="http://${_dash_ip}:3000,http://localhost:3000"
+    unset _dash_ip
+fi
+export DASHBOARD_ORIGIN
+
 echo "=== SECUR-EU Backend Startup ==="
 echo "Backend dir: $BACKEND_DIR"
 echo ""
@@ -48,6 +70,25 @@ ESSENTIAL_FAILED=0
 WARN_FILE="$(mktemp -t secureu-start-warnings.XXXXXX)"
 trap 'rm -f "$WARN_FILE"' EXIT
 warn() { echo "  WARN: $*"; printf '%s\n' "$*" >> "$WARN_FILE"; }
+
+# mint_admin_token <secret> — a two-minute HS256 admin token for the one place
+# the deployment has to call its own API: seeding the default org and group in
+# step 9. Same algorithm, same claims and the same per-deployment JWT_SECRET as
+# the token frontend/lib/jwt.js mints, so it is the scheme in AUTH-CONTRACT.md
+# and not a back door beside it. Nothing persists it.
+mint_admin_token() {
+  local secret="$1" now exp header payload unsigned signature
+  [ -n "$secret" ] || return 1
+  now=$(date -u +%s)
+  exp=$((now + 120))
+  # base64url, unpadded, as JWT requires.
+  b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+  header=$(printf '%s' '{"alg":"HS256","typ":"JWT"}' | b64url)
+  payload=$(printf '{"sub":"backend/start.sh","email":"bootstrap@secureu.local","role":"admin","iat":%d,"exp":%d}' "$now" "$exp" | b64url)
+  unsigned="${header}.${payload}"
+  signature=$(printf '%s' "$unsigned" | openssl dgst -binary -sha256 -hmac "$secret" | b64url)
+  printf '%s.%s' "$unsigned" "$signature"
+}
 
 # run_step <label> <essential|optional> <function> [args...]
 #
@@ -499,8 +540,50 @@ if os.path.exists(db):
     # startup.sh downloads and runs wazuh-install.sh. A host without access to
     # packages.wazuh.com fails here; that is reported as a step-9 failure and no
     # longer aborts step 10.
-    docker exec seuxdr-manager /usr/local/bin/startup.sh TEST
+    # -e NAME with no value: docker reads it from this shell's environment, so
+    # the secret never appears in a process listing. gen-secrets.sh exports
+    # JWT_SECRET; DASHBOARD_ORIGIN is exported at the top of this script.
+    docker exec -e JWT_SECRET -e AUTH_ENFORCED -e DASHBOARD_ORIGIN \
+      seuxdr-manager /usr/local/bin/startup.sh TEST
     echo "  SEUXDR initialization complete"
+  fi
+
+  # Re-deliver the auth settings on every start (AUTH-CONTRACT.md). On a first
+  # install startup.sh above has already written them; this covers the existing
+  # installs that never run startup.sh again, and a rotated JWT_SECRET.
+  #
+  # NOT via an `environment:` block in docker-compose.yml: changing that service
+  # definition makes `docker compose up -d` RECREATE seuxdr-manager, and
+  # /var/ossec is deliberately not volumed, so every start would pay the
+  # ~10-minute Wazuh re-install (see the warning in docker-compose.yml). The
+  # manager runs under systemd inside the container with
+  # `EnvironmentFile=-/seuxdr/manager/.env` (seuxdr/startup.sh), which is the
+  # channel INDEXER_USERNAME/INDEXER_PASSWORD already use.
+  #
+  # `-e NAME` with no value: docker reads it from this shell's environment, so
+  # the secret never appears in a process listing.
+  echo "  Delivering auth settings to seuxdr-manager..."
+  if ! docker exec -e JWT_SECRET -e AUTH_ENFORCED -e DASHBOARD_ORIGIN \
+      seuxdr-manager sh -c '
+        set -e
+        f=/seuxdr/manager/.env
+        touch "$f"
+        chmod 600 "$f"
+        tmp=$(mktemp)
+        grep -vE "^(JWT_SECRET|AUTH_ENFORCED|DASHBOARD_ORIGIN)=" "$f" > "$tmp" || true
+        printf "JWT_SECRET=%s\nAUTH_ENFORCED=%s\nDASHBOARD_ORIGIN=%s\n" \
+          "${JWT_SECRET:?JWT_SECRET not passed into the container}" \
+          "${AUTH_ENFORCED:-true}" \
+          "${DASHBOARD_ORIGIN:-http://localhost:3000}" >> "$tmp"
+        cat "$tmp" > "$f"
+        rm -f "$tmp"
+        # A manager that crash-looped on a missing secret can hit the unit start
+        # limit, after which `restart` is refused until the failure is cleared.
+        systemctl reset-failed seuxdr.service 2>/dev/null || true
+        systemctl restart seuxdr.service
+      '; then
+    echo "  ERROR: could not write the auth settings into seuxdr-manager; the manager will refuse to start" >&2
+    return 1
   fi
 
   # Verify SEUXDR manager is ready (use localhost — LOCAL_IP may not be routable to the container port at boot)
@@ -520,16 +603,30 @@ if os.path.exists(db):
   fi
 
   # Seed default org and group on first run (idempotent — skipped if any org exists)
+  #
+  # /api/orgs now needs a token and /api/create/{org,group} need an admin one,
+  # so the seeding mints its own: the same HS256 JWT the dashboard uses, signed
+  # with the same JWT_SECRET, valid for two minutes. This is not a second
+  # credential type - it is the deployment acting as the administrator it is.
+  local SEED_TOKEN
+  SEED_TOKEN=$(mint_admin_token "$JWT_SECRET") || {
+    warn "could not mint a bootstrap token; skipping the default org/group seeding"
+    return 0
+  }
+
   local ORG_COUNT ORG_RESP ORG_ID
-  ORG_COUNT=$(curl -sk --max-time 10 -X POST "https://localhost:8443/api/orgs" 2>/dev/null \
+  ORG_COUNT=$(curl -sk --max-time 10 -X POST "https://localhost:8443/api/orgs" \
+    -H "Authorization: Bearer $SEED_TOKEN" 2>/dev/null \
     | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo "0")
   if [ "${ORG_COUNT:-0}" -eq 0 ] 2>/dev/null; then
     ORG_RESP=$(curl -sk --max-time 10 -X POST "https://localhost:8443/api/create/org" \
+      -H "Authorization: Bearer $SEED_TOKEN" \
       -H "Content-Type: application/json" \
       -d '{"name":"Default Organization","code":"DEFAULT"}')
     ORG_ID=$(echo "$ORG_RESP" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])" 2>/dev/null)
     if [ -n "$ORG_ID" ]; then
       curl -sk --max-time 10 -X POST "https://localhost:8443/api/create/group" \
+        -H "Authorization: Bearer $SEED_TOKEN" \
         -H "Content-Type: application/json" \
         -d "{\"name\":\"Default Group\",\"org_id\":$ORG_ID}" > /dev/null
       echo "  Seeded default org 'Default Organization' and group 'Default Group' (org_id=$ORG_ID)"

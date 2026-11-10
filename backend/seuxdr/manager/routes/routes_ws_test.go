@@ -87,7 +87,7 @@ func newWSHarness(t *testing.T) *wsHarness {
 
 	mtlsSvc := mtls.MTLSServiceFactory(dbClient.DB, logger)
 	h := handlers.NewHandlersWithMTLS(dbClient.DB, mtlsSvc)
-	mw := middlewares.NewMiddleware(dbClient.DB)
+	mw := middlewares.NewMiddleware(dbClient.DB, testVerifier())
 	router := routes.InitializeTLSRoutes(h, mw, cfg)
 
 	srv := httptest.NewServer(router)

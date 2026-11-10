@@ -10,6 +10,9 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import ro.simavi.sphinx.dtm.entities.DtmCmdEntity;
 import ro.simavi.sphinx.dtm.jpa.repositories.DtmCmdRepository;
 import ro.simavi.sphinx.dtm.model.*;
@@ -106,7 +109,42 @@ public class ToolRemoteServiceImpl implements ToolRemoteService {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
+        forwardAuthorization(headers);
         return headers;
+    }
+
+    /**
+     * Every call in this class is DTM talking to a DTM - including to itself, because the seeded
+     * "local" instance has url http://localhost:8087 (DefaultInstanceInitializer). Now that the
+     * remote end enforces AUTH-CONTRACT.md, these calls need the caller's own bearer token or
+     * they come back 401 and the fan-out silently degrades: /instance/all would report every
+     * instance as down and the per-instance process lists would come back empty.
+     *
+     * The caller's token is forwarded rather than a service token being minted, so a remote DTM
+     * applies exactly the same role check to the user who asked. Every caller here is on a
+     * request thread (all entry points are controllers); off the request thread there is nothing
+     * to forward and the call is left unauthenticated, which fails loudly at the far end rather
+     * than quietly succeeding.
+     *
+     * KNOWN COST, flagged rather than decided unilaterally: the target is whatever url the
+     * dtm_instance row holds, and this RestTemplate still runs with TLS validation disabled
+     * (dtm.restTemplate.disableSSLValidation in application.properties). A row pointing at an
+     * attacker's host therefore receives the caller's bearer token. Writing such a row now needs
+     * admin (/instance/save is admin-only), but rows written while that route was unauthenticated
+     * persist, so dtm_instance.url has to be audited on existing installs. The alternative -
+     * forwarding only to loopback targets - closes this but silently breaks a genuine multi-node
+     * fan-out, so it is a deployment decision, not one to make here.
+     */
+    private void forwardAuthorization(HttpHeaders headers) {
+        RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
+        if (!(attributes instanceof ServletRequestAttributes)) {
+            logger.warn("no request context: inter-instance call will be made without credentials");
+            return;
+        }
+        String authorization = ((ServletRequestAttributes) attributes).getRequest().getHeader(HttpHeaders.AUTHORIZATION);
+        if (authorization != null && !authorization.trim().isEmpty()) {
+            headers.set(HttpHeaders.AUTHORIZATION, authorization);
+        }
     }
 
     @Override

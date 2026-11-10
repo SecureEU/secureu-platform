@@ -13,6 +13,7 @@ import {
   FileText
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
+import { apiFetch } from '@/utils/apiFetch';
 
 const DarkwebDashboard = () => {
   const [searchValue, setSearchValue] = useState('');
@@ -28,7 +29,7 @@ const DarkwebDashboard = () => {
     try {
       const apiUrl = process.env.NEXT_PUBLIC_DARKWEB_API_URL || 'http://localhost:8001';
       console.log('Fetching from:', `${apiUrl}/search?keyword=${encodeURIComponent(keyword)}`);
-      const response = await fetch(
+      const response = await apiFetch(
         `${apiUrl}/search?keyword=${encodeURIComponent(keyword)}`,
         {
           method: 'GET',

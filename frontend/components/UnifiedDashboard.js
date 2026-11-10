@@ -55,6 +55,7 @@ import {
   Legend
 } from 'recharts'
 import { timeAgo } from '@/utils/scanDate'
+import { apiFetch } from '@/utils/apiFetch';
 
 const PENTEST_API_URL = process.env.NEXT_PUBLIC_PENTEST_API_URL || 'http://localhost:3001'
 const SEUXDR_PROXY = '/api/seuxdr'
@@ -62,7 +63,7 @@ const SEUXDR_PROXY = '/api/seuxdr'
 const RECENT_ALERT_SIZE = 50
 
 async function seuxdrPost(endpoint, body = {}) {
-  const res = await fetch(`${SEUXDR_PROXY}?endpoint=${encodeURIComponent(endpoint)}`, {
+  const res = await apiFetch(`${SEUXDR_PROXY}?endpoint=${encodeURIComponent(endpoint)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -97,12 +98,12 @@ export default function UnifiedDashboard() {
     try {
       // Fetch pentest scans, SIEM agents, and SIEM alerts in parallel
       const [scansRes, exploitRes, orgsData, agentsData] = await Promise.all([
-        fetch(`${PENTEST_API_URL}/scans`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
+        apiFetch(`${PENTEST_API_URL}/scans`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
           .then(r => r.ok ? r.json() : []).catch(() => []),
         // Exploitation results used to be left out of the vulnerability count
         // entirely, so a target with several excellent-rated exploits available
         // still showed "Critical 0, High 0".
-        fetch(`${PENTEST_API_URL}/metasploit/results`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
+        apiFetch(`${PENTEST_API_URL}/metasploit/results`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
           .then(r => r.ok ? r.json() : []).catch(() => []),
         seuxdrPost('orgs', {}).catch(() => []),
         seuxdrPost('view/agents', {}).catch(() => []),

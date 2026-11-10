@@ -17,6 +17,7 @@ package routes_test
 // TestMain chdirs into manager/ so certs/ and storage/ resolve.
 
 import (
+	"SEUXDR/manager/auth"
 	conf "SEUXDR/manager/config"
 	"SEUXDR/manager/db"
 	"SEUXDR/manager/handlers"
@@ -35,10 +36,35 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
 	"gorm.io/gorm"
 )
+
+// Every route but the agent channel and /api/status now needs a token, so the
+// crash suite carries an admin one by default: what it is testing is how the
+// handlers behave on hostile input, not the authentication in front of them.
+// TestAuthentication in authentication_test.go tests that separately.
+const testSecret = "3f1c9a7e5d2b8f4a6c0e2d4b6a8c0e2f4d6b8a0c2e4f6d8b0a2c4e6f8d0b2a4c"
+
+func testVerifier() *auth.Verifier { return auth.NewVerifier(testSecret, true) }
+
+// testToken mints a token the way frontend/lib/jwt.js does.
+func testToken(t *testing.T, role string) string {
+	t.Helper()
+	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub":   "507f1f77bcf86cd799439011",
+		"email": "tester@example.com",
+		"role":  role,
+		"exp":   time.Now().Add(time.Hour).Unix(),
+	}).SignedString([]byte(testSecret))
+	if err != nil {
+		t.Fatalf("sign test token: %v", err)
+	}
+	return signed
+}
 
 func TestMain(m *testing.M) {
 	// Same trick the other manager packages use: the config and the cert paths
@@ -141,7 +167,7 @@ func newHarness(t *testing.T) *harness {
 	mtlsSvc := mtls.MTLSServiceFactory(dbClient.DB, logger)
 
 	h := handlers.NewHandlersWithMTLS(dbClient.DB, mtlsSvc)
-	mw := middlewares.NewMiddleware(dbClient.DB)
+	mw := middlewares.NewMiddleware(dbClient.DB, testVerifier())
 	cfg := conf.GetConfigFunc()()
 
 	return &harness{
@@ -202,6 +228,9 @@ func (hr *harness) do(t *testing.T, p probe) result {
 	}
 	for k, v := range p.headers {
 		req.Header.Set(k, v)
+	}
+	if req.Header.Get("Authorization") == "" {
+		req.Header.Set("Authorization", "Bearer "+testToken(t, "admin"))
 	}
 
 	rec := httptest.NewRecorder()
@@ -500,6 +529,8 @@ func TestConcurrentRequests(t *testing.T) {
 	}
 	targets := jsonPOSTRoutes()
 
+	adminHeader := testToken(t, "admin")
+
 	var wg sync.WaitGroup
 	for i := 0; i < 64; i++ {
 		wg.Add(1)
@@ -508,6 +539,7 @@ func TestConcurrentRequests(t *testing.T) {
 			route := targets[i%len(targets)]
 			req := httptest.NewRequest(route.method, route.path, strings.NewReader(bodies[i%len(bodies)]))
 			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+adminHeader)
 			rec := httptest.NewRecorder()
 			engine := hr.tls
 			if route.useMTLS {
@@ -533,6 +565,7 @@ func TestConcurrentRequests(t *testing.T) {
 			defer wg2.Done()
 			for _, path := range []string{"/api/status", "/api/download/agent?arch=amd64&os=linux&distro=deb&group_id=1"} {
 				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("Authorization", "Bearer "+adminHeader)
 				rec := httptest.NewRecorder()
 				hr.tls.ServeHTTP(rec, req)
 			}

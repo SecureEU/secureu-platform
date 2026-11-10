@@ -9,18 +9,43 @@ from opensearchpy.exceptions import (
     OpenSearchException,
 )
 
+import platform_auth
+
 from app.routers import alerts, dashboard, ddos, http_logs, flows, et_alerts
 
 logger = logging.getLogger("sqs.api")
 
-app = FastAPI(title="SECUR-EU DASHBOARDS", version="1.0.0")
+# Default-deny every route. Passed to the constructor, not appended later:
+# FastAPI copies router-level dependencies into each route as it is registered,
+# so a dependency added after include_router() would miss every route.
+#
+# /health is the orchestration layer's liveness probe and is the only exemption.
+# Every route here is a read, so none is admin-gated.
+#
+# Reads JWT_SECRET at import, so uvicorn fails to start without it.
+_auth = platform_auth.fastapi_dependency("sqs", exempt_paths=("/health",))
+
+app = FastAPI(
+    title="SECUR-EU DASHBOARDS",
+    version="1.0.0",
+    dependencies=[_auth],
+    # The interactive docs and the schema they read are served by routes that
+    # app-level dependencies do not cover - verified, they answer 200 without a
+    # token - so leaving them on would publish the full endpoint map of an
+    # otherwise authenticated service.
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+platform_auth.install_fastapi_errors(app)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    # Explicit origins, never "*" - these routes now read a credential out of a
+    # request header. DASHBOARD_ORIGIN comes from start.sh.
+    allow_origins=platform_auth.dashboard_origins(),
+    allow_methods=["GET", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "ngrok-skip-browser-warning"],
 )
 
 

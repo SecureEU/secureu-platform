@@ -37,6 +37,7 @@ import {
   Cell,
   Legend
 } from 'recharts'
+import { apiFetch } from '@/utils/apiFetch';
 
 // Use local proxy to avoid CORS issues
 const API_URL = '/api/redflags'
@@ -122,7 +123,7 @@ export default function RedFlagsDashboard() {
       if (hours) url += `&hours=${hours}`
 
       console.log('Fetching incidents from:', url)
-      const response = await fetch(url)
+      const response = await apiFetch(url)
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
 
@@ -167,7 +168,7 @@ export default function RedFlagsDashboard() {
       if (rawSourceHost) url += `&source_host=${rawSourceHost}`
 
       console.log('Fetching raw logs from:', url)
-      const response = await fetch(url)
+      const response = await apiFetch(url)
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
 
@@ -203,7 +204,7 @@ export default function RedFlagsDashboard() {
     setAnalyticsLoading(true)
     setStatsError(null)
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_URL}?endpoint=statistics&hours=${requestedHours}`,
         { signal: controller.signal }
       )
@@ -217,7 +218,7 @@ export default function RedFlagsDashboard() {
       setStatsHours(requestedHours)
 
       // Fetch all-time stats (1 year)
-      const allTimeResponse = await fetch(
+      const allTimeResponse = await apiFetch(
         `${API_URL}?endpoint=statistics&hours=8760`,
         { signal: controller.signal }
       )

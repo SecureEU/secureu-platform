@@ -1,15 +1,16 @@
 // Proxied through Next.js rewrites (next.config.mjs) to avoid CORS
+import { apiFetch } from './apiFetch';
 const DTM_URL = ''
 const AD_URL = ''
 
 async function fetchJSON(baseUrl, path) {
-  const res = await fetch(`${baseUrl}${path}`)
+  const res = await apiFetch(`${baseUrl}${path}`)
   if (!res.ok) throw new Error(`API error: ${res.status} ${res.statusText}`)
   return res.json()
 }
 
 async function postJSON(baseUrl, path, body) {
-  const res = await fetch(`${baseUrl}${path}`, {
+  const res = await apiFetch(`${baseUrl}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -115,7 +116,7 @@ export const fetchADAllConfig = () =>
   fetchJSON(AD_URL, '/sphinx/ad/config/all')
 
 export async function saveADConfig(configModel) {
-  const res = await fetch(`${AD_URL}/sphinx/ad/config/save`, {
+  const res = await apiFetch(`${AD_URL}/sphinx/ad/config/save`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(configModel),

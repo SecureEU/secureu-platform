@@ -1,7 +1,8 @@
+import { apiFetch } from './apiFetch';
 const API_URL = process.env.NEXT_PUBLIC_SQS_API_URL || 'http://localhost:8000'
 
 async function fetchJSON(path) {
-  const res = await fetch(`${API_URL}${path}`)
+  const res = await apiFetch(`${API_URL}${path}`)
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`SQS API error ${res.status}: ${text || res.statusText}`)

@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Calculator
 } from 'lucide-react'
+import { apiFetch } from '@/utils/apiFetch';
 
 // CVSS Calculator utility functions
 //
@@ -239,7 +240,7 @@ export default function VSPDashboard() {
 
   const fetchHistory = useCallback(async () => {
     try {
-      const res = await fetch(`${PENTEST_API_URL}/vsp/predictions`, {
+      const res = await apiFetch(`${PENTEST_API_URL}/vsp/predictions`, {
         headers: { 'ngrok-skip-browser-warning': 'true' }
       })
       if (res.ok) {
@@ -266,7 +267,7 @@ export default function VSPDashboard() {
     setPredicting(true)
     setError(null)
     try {
-      const res = await fetch(`${VSP_API_URL}/predict`, {
+      const res = await apiFetch(`${VSP_API_URL}/predict`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ description })
@@ -302,7 +303,7 @@ export default function VSPDashboard() {
 
     setError(null)
     try {
-      const res = await fetch(`${VSP_API_URL}/recalculate`, {
+      const res = await apiFetch(`${VSP_API_URL}/recalculate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newMetrics)
@@ -359,7 +360,7 @@ export default function VSPDashboard() {
 
     setError(null)
     try {
-      const res = await fetch(`${PENTEST_API_URL}/vsp/predictions`, {
+      const res = await apiFetch(`${PENTEST_API_URL}/vsp/predictions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
         body: JSON.stringify(entry),
@@ -383,7 +384,7 @@ export default function VSPDashboard() {
   const handleClearHistory = async () => {
     setError(null)
     try {
-      const res = await fetch(`${PENTEST_API_URL}/vsp/predictions`, {
+      const res = await apiFetch(`${PENTEST_API_URL}/vsp/predictions`, {
         method: 'DELETE',
         headers: { 'ngrok-skip-browser-warning': 'true' },
       })
@@ -405,7 +406,7 @@ export default function VSPDashboard() {
     const lastId = history[0]._id
     setError(null)
     try {
-      const res = await fetch(`${PENTEST_API_URL}/vsp/predictions/${lastId}`, {
+      const res = await apiFetch(`${PENTEST_API_URL}/vsp/predictions/${lastId}`, {
         method: 'DELETE',
         headers: { 'ngrok-skip-browser-warning': 'true' },
       })

@@ -5,3 +5,7 @@ python-dotenv
 pydantic
 slowapi
 drain3
+
+# Platform JWT verification (platform_auth.py). Pinned: this is the library
+# that decides whether a request is authenticated.
+PyJWT==2.10.1

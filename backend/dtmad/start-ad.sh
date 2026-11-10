@@ -12,6 +12,13 @@ JAVA_BIN="$JAVA_HOME/bin/java"
 # with several interfaces.
 export SPARK_LOCAL_IP="${SPARK_LOCAL_IP:-127.0.0.1}"
 
+# AUTH-CONTRACT.md: AD must not start without the signing secret, or every route it
+# serves would be unauthenticated. Checked here as well as in the application so the
+# failure is immediate and readable instead of a stack trace in the log. Passed through
+# the environment rather than on the command line, so it does not show up in "ps".
+: "${JWT_SECRET:?JWT_SECRET not set - run via backend/start.sh}"
+export JWT_SECRET
+
 exec "$JAVA_BIN" \
   --add-opens=java.base/java.nio=ALL-UNNAMED \
   --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \

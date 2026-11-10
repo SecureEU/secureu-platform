@@ -23,6 +23,15 @@ SERVICE_ROOT = Path(__file__).resolve().parent.parent
 if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
+# backend/_shared holds the canonical platform_auth.py and the auth test
+# helpers. Test-only: it is not inside any image, but these tests run from the
+# repository, where it exists.
+SHARED_ROOT = SERVICE_ROOT.parent / "_shared"
+if str(SHARED_ROOT) not in sys.path:
+    sys.path.insert(0, str(SHARED_ROOT))
+
+import auth_test_helpers  # noqa: E402
+
 
 # A single modern cipher that nmap grades A, which is what a clean scan looks
 # like in the protocols column.
@@ -104,6 +113,10 @@ def db_path(tmp_path):
 @pytest.fixture
 def app(db_path, monkeypatch):
     monkeypatch.setenv("SSLCHECKER_DB", str(db_path))
+    # create_app() reads JWT_SECRET and refuses to build an app without it.
+    monkeypatch.setenv("JWT_SECRET", auth_test_helpers.SECRET)
+    monkeypatch.setenv("AUTH_ENFORCED", "true")
+    monkeypatch.setenv("DASHBOARD_ORIGIN", "http://dashboard.test:3000")
     from app import create_app
 
     application = create_app()
@@ -113,6 +126,25 @@ def app(db_path, monkeypatch):
 
 @pytest.fixture
 def client(app):
+    """Authenticated as an admin by default.
+
+    Every route here now needs a token and the scan and AI routes need an admin
+    one, so the default client carries a real signed token rather than having
+    each of the forty existing tests grow a headers= argument. The auth suite
+    builds its own unauthenticated clients to test the refusals.
+    """
+    test_client = app.test_client()
+    # environ_base is merged into the WSGI environ of every request this client
+    # makes, which is the only way to give a Flask test client default headers.
+    test_client.environ_base["HTTP_AUTHORIZATION"] = (
+        f"Bearer {auth_test_helpers.admin_token()}"
+    )
+    return test_client
+
+
+@pytest.fixture
+def anonymous_client(app):
+    """No Authorization header at all."""
     return app.test_client()
 
 

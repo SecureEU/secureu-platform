@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar } from 'recharts';
 import { Shield, Network, Wifi, Clock, Server, AlertTriangle } from 'lucide-react';
+import { apiFetch } from '@/utils/apiFetch';
 
 const PENTEST_API_URL = process.env.NEXT_PUBLIC_PENTEST_API_URL || 'http://localhost:3001';
 
@@ -39,7 +40,7 @@ const Overview = () => {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const response = await fetch(`${PENTEST_API_URL}/overview`, {
+        const response = await apiFetch(`${PENTEST_API_URL}/overview`, {
           headers: { 'ngrok-skip-browser-warning': 'true' }
         });
         if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);

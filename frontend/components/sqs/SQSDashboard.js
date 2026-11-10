@@ -19,6 +19,7 @@ import AlertsTab from './tabs/AlertsTab'
 import DdosTab from './tabs/DdosTab'
 import HttpTab from './tabs/HttpTab'
 import NetworkTab from './tabs/NetworkTab'
+import { apiFetch } from '@/utils/apiFetch';
 
 const TIME_RANGES = [
   { label: '1h', value: 1 },
@@ -72,7 +73,7 @@ const SQSDashboard = () => {
       // health probe left every panel empty, and with auto-refresh "Off" there
       // was no retry at all — so ask for the data regardless and let the
       // queries themselves report whether the backend is there.
-      const healthy = await fetch(`${process.env.NEXT_PUBLIC_SQS_API_URL || 'http://localhost:8000'}/health`)
+      const healthy = await apiFetch(`${process.env.NEXT_PUBLIC_SQS_API_URL || 'http://localhost:8000'}/health`)
         .then(res => res.ok)
         .catch(() => false)
 

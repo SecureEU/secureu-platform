@@ -29,6 +29,7 @@ import {
   Legend,
   ResponsiveContainer
 } from 'recharts';
+import { apiFetch } from '@/utils/apiFetch';
 
 const API_URL = process.env.NEXT_PUBLIC_SSL_API_URL || '';
 const HAS_BACKEND = !!process.env.NEXT_PUBLIC_SSL_API_URL;
@@ -102,7 +103,7 @@ const AskAIExplanation = ({ host, isOpen, onClose }) => {
       if (!HAS_BACKEND) throw new Error('SSL checker backend is not configured (NEXT_PUBLIC_SSL_API_URL).');
       if (!host?.id) throw new Error('This host has no stored scan to reason about yet.');
 
-      const res = await fetch(`${API_URL}/api/ask/stream`, {
+      const res = await apiFetch(`${API_URL}/api/ask/stream`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -321,7 +322,7 @@ const HostDetails = ({ host, onBack }) => {
         return;
       }
       try {
-        const response = await fetch(`${API_URL}/api/host`, {
+        const response = await apiFetch(`${API_URL}/api/host`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1007,7 +1008,7 @@ const SSLChecker = () => {
       return;
     }
     try {
-      const response = await fetch(`${API_URL}/api/scans`, {
+      const response = await apiFetch(`${API_URL}/api/scans`, {
         headers: { 'ngrok-skip-browser-warning': '1' },
         credentials: 'include'
       });
@@ -1034,7 +1035,7 @@ const SSLChecker = () => {
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch(`${API_URL}/api/scan`, {
+      const response = await apiFetch(`${API_URL}/api/scan`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

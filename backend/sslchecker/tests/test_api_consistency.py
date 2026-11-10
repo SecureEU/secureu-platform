@@ -4,6 +4,8 @@ check that did not run must never be reported as a check that passed."""
 import json
 import sqlite3
 
+import auth_test_helpers
+
 import pytest
 
 from conftest import CLEAN_PROTOCOLS, clean_row, in_days, untested_row
@@ -313,9 +315,13 @@ def test_an_existing_database_is_migrated_and_keeps_its_rows(db_path, monkeypatc
     connection.close()
 
     monkeypatch.setenv("SSLCHECKER_DB", str(db_path))
+    # This test builds its own app rather than using the `client` fixture, so
+    # it has to supply the secret and the token itself.
+    monkeypatch.setenv("JWT_SECRET", auth_test_helpers.SECRET)
     from app import create_app
 
     client = create_app().test_client()
+    client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {auth_test_helpers.admin_token()}"
     rows = client.get("/api/scans").get_json()
 
     assert [row["host"] for row in rows] == ["old.test"]
