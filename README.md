@@ -83,26 +83,23 @@ because VirtualBox NAT (slirp) does not expose raw packets to af-packet:
 sudo SERVER_IP=192.168.56.10 CAPTURE_INTERFACE=enp0s8 ./install.sh
 ```
 
-## Quick Start (Ansible)
+## Deployment
 
-Deploy the entire platform to a fresh Ubuntu server with a single command:
+`./install.sh` is the only supported install path. It provisions dependencies,
+generates per-deployment secrets, builds the frontend, writes the systemd units
+and starts all ten service groups.
 
-```bash
-# 1. Install Ansible on your local machine
-pip install ansible
-
-# 2. Configure target server
-cp inventory.yml.example inventory.yml
-vi inventory.yml    # set your server IP and SSH user
-
-# 3. Configure variables
-vi vars.yml         # set jwt_secret, mongodb credentials
-
-# 4. Deploy
-ansible-playbook -i inventory.yml deploy.yml
-```
-
-The playbook automatically installs all dependencies (Docker, Node.js 20, Go 1.22, Java 17), copies the platform to `/opt/secur-eu/`, builds the frontend, and starts everything via systemd.
+The Ansible playbook that used to be documented here (`deploy.yml`,
+`inventory.yml.example`, `vars.yml.example`) has been removed. It had not been
+touched since the initial release while `install.sh` was iterated 21 times, and
+it could not produce a working install: it never built the pentest binary (it
+tested for a `main.go` that does not exist — the entrypoint is `server/server.go`),
+it had no Maven step at all, so both Java applications started with `-jar`
+against a path that was never built, it had no secret-generation step, so its
+`MONGODB_URI` could never match the generated password, and its
+`TimeoutStartSec` was short enough to have systemd kill the install part-way
+through. Maintaining it meant keeping ~400 lines of `install.sh` logic correct in
+a second, untested dialect.
 
 ## Manual Installation
 
@@ -172,9 +169,8 @@ cd /opt/secur-eu/backend
 
 ```
 secureu-platform/
-├── deploy.yml                # Ansible deployment playbook
-├── inventory.yml.example     # Target server template
-├── vars.yml                  # Deployment variables
+├── install.sh                # The supported installer
+├── run-tests.sh              # Runs every test suite
 │
 ├── frontend/                 # Next.js dashboard
 │   ├── app/                  # Pages and API routes
