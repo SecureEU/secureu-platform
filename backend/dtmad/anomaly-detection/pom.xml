@@ -48,6 +48,12 @@
              version even though log4j-api/core were pinned individually. Overriding
              the property moves every Boot-managed Log4j artefact together. -->
         <log4j2.version>2.25.5</log4j2.version>
+        <!-- Spring Boot 2.3.0 manages every spring-* artefact at 5.2.6.RELEASE, so
+             bumping spring-web/spring-context in sphinx-common changed the declared
+             dependency and left the fat JAR on 5.2.6 - the same shape of mistake
+             SECEU-04 documented. Overriding Boot's property is what moves the
+             artefacts. 5.3.39 is the last Spring Framework 5.x and keeps Java 8. -->
+        <spring-framework.version>5.3.39</spring-framework.version>
     </properties>
 
     <!--

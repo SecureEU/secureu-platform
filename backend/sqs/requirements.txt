@@ -9,4 +9,4 @@ httpx==0.27.2
 
 # Platform JWT verification (platform_auth.py). Pinned: this is the library
 # that decides whether a request is authenticated.
-PyJWT==2.10.1
+PyJWT==2.15.1
