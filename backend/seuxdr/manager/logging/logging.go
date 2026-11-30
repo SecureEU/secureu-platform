@@ -1,4 +1,4 @@
-//go:generate: mockgen -destination=manager/mocks/mock_logging.go -package=mocks -source=manager/logging/logging.go
+//go:generate mockgen -destination=../mocks/mock_logging.go -package=mocks -source=$GOFILE
 
 package logging
 

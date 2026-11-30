@@ -23,6 +23,8 @@
         .high { background-color: #fd7e14; }
         .critical { background-color: #dc3545; }
 
+        .form-error { text-align: center; color: #dc3545; font-weight: bold; }
+
         select, input[type="number"] { width: 90%; padding: 6px; }
         .action-row { margin-top: 20px; text-align: center; }
     </style>
@@ -34,6 +36,10 @@
         <textarea name="description" rows="6" cols="80" placeholder="Enter vulnerability description...">{{ description }}</textarea><br><br>
         <button type="submit">Predict</button>
     </form>
+
+    {% if error %}
+        <p class="form-error">{{ error }}</p>
+    {% endif %}
 
     {% if results %}
         <form method="POST" action="{{ url_for('save') }}">
@@ -60,7 +66,11 @@
                         <td>Attack Vector (AV)</td>
                         <td>
                             <select name="AV">
-                                {% for opt in ["NETWORK","ADJACENT","LOCAL","PHYSICAL"] %}
+                                {# ADJACENT_NETWORK is the token AV_encoder.pkl was fitted on. The short "ADJACENT"
+                                   made /recalculate answer 400 "previously unseen labels", and the fetch()
+                                   below drops a non-ok response silently, so the form just stopped
+                                   updating. The React dashboard was fixed already; this template was not. #}
+                                {% for opt in ["NETWORK","ADJACENT_NETWORK","LOCAL","PHYSICAL"] %}
                                     <option value="{{ opt }}" {% if results['AV']==opt %}selected{% endif %}>{{ opt }}</option>
                                 {% endfor %}
                             </select>

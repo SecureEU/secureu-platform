@@ -14,6 +14,11 @@ import (
 	"gorm.io/gorm"
 )
 
+// maxActiveResponseOutput caps the command output an agent reports back. It
+// has to stay well under the manager's per-frame limit, which also carries the
+// AES-GCM overhead and the rest of the payload.
+const maxActiveResponseOutput = 256 << 10
+
 // listens for syslogs in channel and sends them to server. Upon failure,
 func (monitoringSvc *MonitoringService) LogListen() {
 	// Defer a function to catch and handle any panic
@@ -181,8 +186,8 @@ func (monitoringSvc *MonitoringService) LogListen() {
 
 					if err != nil {
 						monitoringSvc.logger.LogWithContext(logrus.ErrorLevel, "Failed to send active response result to server", logrus.Fields{
-							"error":  err.Error(),
-							"db_id":  logPayload.PLogID,
+							"error": err.Error(),
+							"db_id": logPayload.PLogID,
 						})
 						// Connection failed, result will be retried on reconnection (stays in DB)
 						if !monitoringSvc.commSvc.IsReconnecting() {
@@ -298,7 +303,7 @@ func (monitoringSvc *MonitoringService) ListenWSAR() {
 			// Process active response message
 			if err := monitoringSvc.processActiveResponseMessage(t, message); err != nil {
 				monitoringSvc.logger.LogWithContext(logrus.ErrorLevel, "Failed to process active response message", logrus.Fields{
-					"error": err.Error(),
+					"error":        err.Error(),
 					"message_type": t,
 				})
 			}
@@ -361,6 +366,19 @@ func (monitoringSvc *MonitoringService) processActiveResponseCommand(payload any
 	// Execute the command
 	result := helpers.ExecuteActiveResponseCommand(*cmd)
 
+	// A command's stdout is whatever it chose to print. The manager caps one
+	// websocket frame, so an uncapped result would be refused, the connection
+	// closed, and the result re-sent from the agent's database on every
+	// reconnect - a loop. Truncate here, where the size is known.
+	if len(result.Output) > maxActiveResponseOutput {
+		monitoringSvc.logger.LogWithContext(logrus.WarnLevel, "Truncating oversized active response output", logrus.Fields{
+			"command_id": result.CommandID,
+			"bytes":      len(result.Output),
+			"cap":        maxActiveResponseOutput,
+		})
+		result.Output = result.Output[:maxActiveResponseOutput] + "\n[output truncated]"
+	}
+
 	// Log the result
 	monitoringSvc.logger.LogWithContext(logrus.InfoLevel, "Active response command completed", logrus.Fields{
 		"command_id": result.CommandID,
@@ -415,7 +433,7 @@ func (monitoringSvc *MonitoringService) processActiveResponseCommand(payload any
 				Timestamp: result.Timestamp,
 			},
 		},
-		IsActiveResponse: true,              // Flag to distinguish from regular logs
+		IsActiveResponse: true, // Flag to distinguish from regular logs
 		IsQueueSignal:    false,
 		PLogID:           uint(dbResult.ID), // Use database ID for tracking
 	}
@@ -443,7 +461,7 @@ func (monitoringSvc *MonitoringService) processHeartbeat(payload any) error {
 	monitoringSvc.logger.LogWithContext(logrus.DebugLevel, "Received heartbeat", logrus.Fields{
 		"payload": payload,
 	})
-	
+
 	// TODO: Send heartbeat response if needed
 	return nil
 }

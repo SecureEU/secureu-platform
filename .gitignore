@@ -13,6 +13,12 @@ backend/dtmad/**/target/
 # Compiled binaries
 backend/seuxdr/manager/manager
 
+# Generated from the tracked *.example templates by backend/start.sh, which
+# rewrites the deployment IP into them. Tracking them meant every start left the
+# worktree dirty and `git pull` conflicted on upgrade.
+backend/seuxdr/manager/manager.yaml
+backend/seuxdr/localhost.ext
+
 # ML model files are kept — needed for VSP predictions
 
 # Tor binaries (bundled in Docker image)
@@ -40,10 +46,25 @@ frontend/.env
 frontend/local.env
 inventory.yml
 vars.yml
-backend/.secrets.env
+# Match .secrets.env ANYWHERE, not just backend/. gen-secrets.sh anchors the
+# file to its own directory, but a caller that exports SECRETS_FILE - or sources
+# the script in a way that resolves BASH_SOURCE differently - can land it
+# elsewhere. That happened during development and the file (five live
+# credentials, mode 600) was one `git add -A` away from being committed. A
+# leading-slash-free pattern matches at any depth, which is what a secrets file
+# warrants.
+.secrets.env
+**/.secrets.env
 !*.example
 printscreens/
 backend/pentest/.env
+# Shipped a hardcoded Postgres password until it was untracked; seeded from
+# backend/redflags/.env.example by start.sh. The committed value is still in git
+# history and must be rotated.
+backend/redflags/.env
 C:/*
 CLAUDE.md
 PLAYWRIGHT.md
+# Python bytecode
+__pycache__/
+*.pyc

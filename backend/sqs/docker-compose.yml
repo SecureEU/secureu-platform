@@ -1,3 +1,12 @@
+# Container log rotation. Without this, /var/lib/docker/containers/*/*-json.log
+# grows without bound for every service here (cleanup-logs.sh does not touch
+# Docker's own logs) and is a recurring cause of a full disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   opensearch:
     image: opensearchproject/opensearch:2.11.0
@@ -16,6 +25,9 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    mem_limit: 2g
+    cpus: 2.0
+    logging: *logging
 
   logstash:
     image: opensearchproject/logstash-oss-with-opensearch-output-plugin:8.9.0
@@ -30,6 +42,8 @@ services:
       opensearch:
         condition: service_healthy
     restart: unless-stopped
+    mem_limit: 1536m
+    logging: *logging
 
   sqs-backend:
     build: .
@@ -41,10 +55,22 @@ services:
       - OPENSEARCH_PORT=9200
       - OPENSEARCH_USE_SSL=false
       - OPENSEARCH_VERIFY_CERTS=false
+      # Authentication (AUTH-CONTRACT.md). JWT_SECRET is generated per
+      # deployment by backend/gen-secrets.sh and exported by backend/start.sh.
+      # Mandatory interpolation: a container that comes up without it would be
+      # a container with no authentication, so fail before starting instead.
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET not set - run via backend/start.sh}
+      # Diagnostic only. false logs every request that would have been rejected
+      # and allows it; it must never be set to false in a deployment.
+      - AUTH_ENFORCED=${AUTH_ENFORCED:-true}
+      # The browser origin CORS accepts. start.sh derives it from SERVER_IP.
+      - DASHBOARD_ORIGIN=${DASHBOARD_ORIGIN:-http://localhost:3000}
     depends_on:
       opensearch:
         condition: service_healthy
     restart: unless-stopped
+    mem_limit: 1g
+    logging: *logging
 
 volumes:
   opensearch-data:

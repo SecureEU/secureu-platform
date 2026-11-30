@@ -4,13 +4,35 @@ import React, { useState, useEffect } from 'react'
 import { AlertTriangle, ChevronLeft, ChevronRight, ChevronDown, ChevronUp } from 'lucide-react'
 import { fetchDTMAlerts } from '@/utils/dtmadActions'
 
-const severityMap = {
+// AlertEntity carries two different severities: `severity` is Suricata's numeric priority (1..4,
+// stored as a string) and `signatureSeverity` is the Critical/Major/Minor label from the rule
+// metadata. Keying one map by both meant the named buckets were unreachable for `severity`, there
+// was no bucket for priority 4, and the four DTM alert types that only set signatureSeverity
+// (BlackWeb, MassiveDataProcessing, TcpAnalysisFlags, ReactivateAsset) showed no severity at all.
+const numericSeverityMap = {
   '1': { label: 'Critical', style: 'bg-red-100 text-red-800' },
   '2': { label: 'Major', style: 'bg-amber-100 text-amber-800' },
   '3': { label: 'Minor', style: 'bg-blue-100 text-blue-800' },
-  Critical: { label: 'Critical', style: 'bg-red-100 text-red-800' },
-  Major: { label: 'Major', style: 'bg-amber-100 text-amber-800' },
-  Minor: { label: 'Minor', style: 'bg-blue-100 text-blue-800' },
+  '4': { label: 'Informational', style: 'bg-slate-100 text-slate-600' },
+}
+
+const namedSeverityMap = {
+  critical: { label: 'Critical', style: 'bg-red-100 text-red-800' },
+  major: { label: 'Major', style: 'bg-amber-100 text-amber-800' },
+  minor: { label: 'Minor', style: 'bg-blue-100 text-blue-800' },
+  informational: { label: 'Informational', style: 'bg-slate-100 text-slate-600' },
+}
+
+function severityBadge(alert) {
+  const named = (alert.signatureSeverity || '').trim()
+  if (named && namedSeverityMap[named.toLowerCase()]) return namedSeverityMap[named.toLowerCase()]
+
+  const numeric = alert.severity == null ? '' : String(alert.severity).trim()
+  if (numeric && numericSeverityMap[numeric]) return numericSeverityMap[numeric]
+
+  // Unknown value: show it rather than pretending it maps to a bucket.
+  const raw = named || numeric
+  return { label: raw || 'Unrated', style: 'bg-slate-100 text-slate-600' }
 }
 
 const actionStyles = {
@@ -94,7 +116,7 @@ export default function DTMADAlerts() {
                 </tr>
               ) : (
                 alerts.map((alert, idx) => {
-                  const sev = severityMap[alert.severity] || {}
+                  const sev = severityBadge(alert)
                   const isExpanded = expanded === alert.id
                   return (
                     <React.Fragment key={alert.id || idx}>
@@ -109,7 +131,7 @@ export default function DTMADAlerts() {
                         <td className="py-2 px-3 text-sm text-slate-800 max-w-xs truncate font-medium">{alert.signature || '-'}</td>
                         <td className="py-2 px-3">
                           <span className={`px-2 py-0.5 rounded text-xs font-medium ${sev.style || 'bg-slate-100 text-slate-600'}`}>
-                            {sev.label || alert.severity || '?'}
+                            {sev.label}
                           </span>
                         </td>
                         <td className="py-2 px-3 text-xs font-mono text-slate-600 whitespace-nowrap">
@@ -136,6 +158,14 @@ export default function DTMADAlerts() {
                                 <p className="text-slate-700 mt-0.5">{alert.category || '-'}</p>
                               </div>
                               <div>
+                                <span className="text-slate-400 uppercase font-medium">Priority / Rule severity</span>
+                                <p className="text-slate-700 mt-0.5">
+                                  {alert.severity != null && String(alert.severity).trim() !== '' ? alert.severity : '-'}
+                                  {' / '}
+                                  {alert.signatureSeverity && alert.signatureSeverity.trim() !== '' ? alert.signatureSeverity : '-'}
+                                </p>
+                              </div>
+                              <div>
                                 <span className="text-slate-400 uppercase font-medium">Host</span>
                                 <p className="text-slate-700 mt-0.5 font-mono">{alert.host || '-'}</p>
                               </div>
@@ -145,7 +175,8 @@ export default function DTMADAlerts() {
                               </div>
                               <div>
                                 <span className="text-slate-400 uppercase font-medium">Count</span>
-                                <p className="text-slate-700 mt-0.5">{alert.count || 1}</p>
+                                {/* `count || 1` hid the rows the backend used to persist with 0 */}
+                                <p className="text-slate-700 mt-0.5">{alert.count != null ? alert.count : '-'}</p>
                               </div>
                               {alert.details && (
                                 <div className="col-span-2 md:col-span-4">

@@ -148,6 +148,12 @@ def get_protocols(host, port):
         }
 
 def run_nmap_ssl_enum(host, port='443'):
+    # The route validates the hostname, but this is where it becomes an nmap
+    # argument: a leading dash would be parsed as a flag rather than a target,
+    # and nmap's flags include writing files (-oN) and running scripts
+    # (--script). There is no shell involved, so this is the only exposure.
+    if not isinstance(host, str) or host.startswith("-"):
+        return None
     try:
         result = subprocess.run(
             ["nmap", "--script", "ssl-enum-ciphers", "-p", str(port), host, "-oX", "-"],
@@ -171,14 +177,24 @@ def extract_tls_info(xml_tree_data):
     for script in root.findall('.//script[@id="ssl-enum-ciphers"]'):
         for table in script.findall('table'):
             tls_version = table.get('key')
-            if tls_version and tls_version.startswith("TLS"):
+            # The filter used to be startswith("TLS") alone, which threw away
+            # nmap's SSLv3 table before anything could read it - so sslv3 below
+            # was always False and the POODLE check it feeds could never fire,
+            # whatever the host offered.
+            if tls_version and (tls_version.startswith("TLS")
+                                or tls_version.startswith("SSL")):
                 ciphers = []
                 ciphers_table = table.find('./table[@key="ciphers"]')
                 if ciphers_table is not None:
                     for cipher_entry in ciphers_table.findall('table'):
+                        # kex_info carries the key exchange and, for finite-field
+                        # Diffie-Hellman, its group size ("dh 1024") - which is
+                        # the only way to answer Logjam for a host that offers no
+                        # export-grade cipher.
                         cipher = {
                             'name': None,
                             'strength': None,
+                            'kex_info': None,
                         }
                         for elem in cipher_entry.findall('elem'):
                             key = elem.get('key')
@@ -189,16 +205,46 @@ def extract_tls_info(xml_tree_data):
     return tls_versions
 
 
+def no_cipher_data(reason):
+    """The answer when the cipher enumeration did not produce anything.
+
+    Every flag is None, not False. These are stored as NULL and read back as
+    "not tested": returning False here is what let a host nmap never managed to
+    enumerate come back as "no weak ciphers, no SSLv3, no TLS 1.0" - a clean
+    bill of health for a check that never ran.
+    """
+    return {
+        "success": False,
+        "response": reason,
+        "protocols": None,
+        "weak_ciphers": None,
+        "sslv3": None,
+        "tls1": None,
+        "tls1_1": None,
+    }
+
+
 def get_protocols_nmap(host, port):
     open_port = is_port_open(host, port, timeout=3)
     if open_port == 0:
-        return {
-            "success": False,
-            "response": f"Cannot connect to {host}:{port}",
-        }
+        return no_cipher_data(f"Cannot connect to {host}:{port}")
     try:
         xml_data = run_nmap_ssl_enum(host, port)
+        if not xml_data:
+            # nmap is missing, exited non-zero or hit the 120s timeout.
+            return no_cipher_data(
+                f"nmap could not enumerate the ciphers of {host}:{port}"
+            )
+
         protocols = extract_tls_info(xml_data)
+        if not protocols:
+            # nmap ran and reported no SSL/TLS at all on that port. Whether the
+            # service is not TLS or the script was blocked, nothing was learned
+            # about its ciphers. `any()` over this empty dict used to be False,
+            # which reads as "checked, and clean".
+            return no_cipher_data(
+                f"{host}:{port} returned no SSL/TLS cipher information"
+            )
 
         return {
             "success": True,
@@ -209,7 +255,4 @@ def get_protocols_nmap(host, port):
             "tls1_1": "TLSv1.1" in protocols,
         }
     except Exception as e:
-        return {
-            "success": False,
-            "response": str(e)
-        }
+        return no_cipher_data(f"Cipher enumeration of {host}:{port} failed: {e}")

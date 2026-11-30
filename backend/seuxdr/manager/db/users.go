@@ -1,3 +1,5 @@
+//go:generate mockgen -destination=../mocks/mock_users.go -package=mocks -source=$GOFILE
+
 package db
 
 import (

@@ -13,6 +13,10 @@ COPY drain_analysis.py .
 COPY drain3.ini .
 COPY log_parser.py .
 COPY raw_log_reader.py .
+# Vendored copy of backend/_shared/platform_auth.py. This Dockerfile copies
+# files one by one, so a new module that is not listed here is simply absent
+# from the image and main.py dies on ImportError at startup.
+COPY platform_auth.py .
 COPY main.py .
 
 # Expose port

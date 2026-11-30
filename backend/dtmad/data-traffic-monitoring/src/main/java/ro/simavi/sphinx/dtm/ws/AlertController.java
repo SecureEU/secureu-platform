@@ -15,6 +15,9 @@ import java.util.List;
 @RequestMapping("/alert")
 public class AlertController {
 
+    /** Upper bound for any single page of alerts, so a caller cannot ask for the whole table. */
+    private static final int MAX_PAGE_SIZE = 1000;
+
     private final AlertService alertService;
 
     public AlertController(AlertService alertService){
@@ -25,7 +28,7 @@ public class AlertController {
     @ApiOperation(value = "Return the last alert list (collected from Kafka)")
     public List<AlertEntity> getAlerts(@RequestParam(required=false) @DateTimeFormat(pattern = "yyyy-MM-dd") Date date ,
                                        @RequestParam(defaultValue = "10") Long limit) {
-        return alertService.getAlerts(date, limit);
+        return alertService.getAlerts(date, clamp(limit));
     }
 
 
@@ -33,8 +36,18 @@ public class AlertController {
     public Page<AlertEntity> getAlertFiler(@PathVariable(name = "prefix") String prefix,
                                               @RequestParam(defaultValue = "0") Integer pageNo,
                                               @RequestParam(defaultValue = "5") Integer pageSize){
-        Page<AlertEntity> page = alertService.getAlertFiler(prefix, pageNo, pageSize);
+        Page<AlertEntity> page = alertService.getAlertFiler(prefix,
+                Math.max(0, pageNo),
+                (int) clamp(pageSize.longValue()));
         return page;
+    }
+
+    /** PageRequest rejects a size below 1 and happily tries to materialise a huge one. */
+    private static long clamp(Long limit){
+        if (limit==null || limit < 1){
+            return 1L;
+        }
+        return Math.min(limit, MAX_PAGE_SIZE);
     }
 
     @GetMapping(value = "/clearAll")

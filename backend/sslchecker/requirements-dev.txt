@@ -1,0 +1,6 @@
+# Test-only dependencies. Not installed in the image; the suite stubs the
+# scanners and runs against a throwaway sqlite file, so it needs no nmap, no
+# network and no host to scan:
+#     cd backend/sslchecker && python3 -m pytest tests/
+-r requirements.txt
+pytest>=8.0

@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service;
 import ro.simavi.sphinx.ad.kernel.model.AdmlAlert;
 import ro.simavi.sphinx.ad.model.*;
 import ro.simavi.sphinx.ad.services.MessagingSystemService;
+import ro.simavi.sphinx.util.FormatHelper;
 
 import java.util.*;
 import java.text.SimpleDateFormat;
@@ -29,7 +30,9 @@ public class KafkaMessagingSystemServiceImpl implements MessagingSystemService {
         //String timp = String.valueOf((System.currentTimeMillis() / 1000)+((TimeZone.getDefault().getRawOffset() + TimeZone.getDefault().getDSTSavings()) / 1000));
         Calendar calendar = Calendar.getInstance();
         calendar.setTime(new Date());
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd hh:mm:ss");
+        // FormatHelper.STIX_TIMESTAMP is 24-hour: a lowercase "hh" here used to publish 14:05
+        // as "02:05", which AdAlertServiceImpl then parsed without complaint.
+        SimpleDateFormat sdf = new SimpleDateFormat(FormatHelper.STIX_TIMESTAMP);
         
         //Here you say to java the initial timezone. This is the secret
         sdf.setTimeZone(TimeZone.getTimeZone("UTC"));

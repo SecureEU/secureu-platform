@@ -3,7 +3,6 @@
 /manager/storage
 /manager/logs
 /manager/mocks
-/manager_front/certs
 /agent/certs
 /agent/queue/rids
 /agent/logs

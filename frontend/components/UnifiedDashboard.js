@@ -3,6 +3,12 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import {
+  isCompromised,
+  isExploitedWithoutAccess,
+  isHighRiskRank,
+  isRealExploitPath,
+} from '@/utils/exploitSeverity'
+import {
   Shield,
   Crosshair,
   ShieldCheck,
@@ -48,6 +54,8 @@ import {
   Bar,
   Legend
 } from 'recharts'
+import { timeAgo } from '@/utils/scanDate'
+import { apiFetch } from '@/utils/apiFetch';
 
 const PENTEST_API_URL = process.env.NEXT_PUBLIC_PENTEST_API_URL || 'http://localhost:3001'
 const SEUXDR_PROXY = '/api/seuxdr'
@@ -55,7 +63,7 @@ const SEUXDR_PROXY = '/api/seuxdr'
 const RECENT_ALERT_SIZE = 50
 
 async function seuxdrPost(endpoint, body = {}) {
-  const res = await fetch(`${SEUXDR_PROXY}?endpoint=${encodeURIComponent(endpoint)}`, {
+  const res = await apiFetch(`${SEUXDR_PROXY}?endpoint=${encodeURIComponent(endpoint)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -78,16 +86,6 @@ const getColorClass = (color) => {
   return colors[color] || colors.blue
 }
 
-function timeAgo(dateStr) {
-  if (!dateStr) return ''
-  const date = new Date(dateStr.replace(/_/g, ':'))
-  const seconds = Math.floor((Date.now() - date.getTime()) / 1000)
-  if (seconds < 60) return 'just now'
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} hours ago`
-  return `${Math.floor(seconds / 86400)} days ago`
-}
-
 export default function UnifiedDashboard() {
   const [stats, setStats] = useState(null)
   const [activities, setActivities] = useState([])
@@ -99,20 +97,28 @@ export default function UnifiedDashboard() {
     setLoading(true)
     try {
       // Fetch pentest scans, SIEM agents, and SIEM alerts in parallel
-      const [scansRes, exploitRes, orgsData, agentsData] = await Promise.all([
-        fetch(`${PENTEST_API_URL}/scans`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
+      const [scansRes, overviewRes, exploitRes, orgsData, agentsData] = await Promise.all([
+        apiFetch(`${PENTEST_API_URL}/scans`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
           .then(r => r.ok ? r.json() : []).catch(() => []),
+        // The severity split comes from the pentest overview, which counts the
+        // nmap/vulners findings by CVSS band alongside ZAP's riskdesc. Counting
+        // ZAP here instead - which is what this did - left every vulners finding
+        // out of the chart: on the clone-1 install that was 4,738 of 4,827
+        // findings, so the pie showed 93 and put Critical at 1% while the
+        // pentest page showed 4,827 and Critical at 19%.
+        apiFetch(`${PENTEST_API_URL}/overview`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
+          .then(r => r.ok ? r.json() : null).catch(() => null),
         // Exploitation results used to be left out of the vulnerability count
         // entirely, so a target with several excellent-rated exploits available
         // still showed "Critical 0, High 0".
-        fetch(`${PENTEST_API_URL}/metasploit/results`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
+        apiFetch(`${PENTEST_API_URL}/metasploit/results`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
           .then(r => r.ok ? r.json() : []).catch(() => []),
         seuxdrPost('orgs', {}).catch(() => []),
         seuxdrPost('view/agents', {}).catch(() => []),
       ])
 
       const scans = Array.isArray(scansRes) ? scansRes : []
-      const exploitScans = Array.isArray(exploitRes) ? exploitRes : (exploitRes?.data || [])
+      const exploitScans = Array.isArray(exploitRes) ? exploitRes : []
       const agents = Array.isArray(agentsData) ? agentsData : []
       const orgs = Array.isArray(orgsData) ? orgsData : []
 
@@ -151,42 +157,42 @@ export default function UnifiedDashboard() {
       const activeScans = scans.filter(s => s.status === 'running').length
       let vulnCounts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 }
 
-      scans.forEach(scan => {
-        const sites = scan.zdata?.site
-        if (!sites || !Array.isArray(sites)) return
-        sites.flatMap(s => s.alerts || []).forEach(alert => {
-          const risk = alert.riskdesc?.toLowerCase().split(' ')[0]
-          if (risk === 'informational') vulnCounts.info++
-          else if (vulnCounts[risk] !== undefined) vulnCounts[risk]++
-        })
+      // Severity bands straight from the overview document, which already sums
+      // the nmap/vulners findings (by CVSS band) and the ZAP alerts (by
+      // riskdesc). Re-counting either of them here would double them.
+      const overviewDoc = Array.isArray(overviewRes) ? overviewRes[0] : overviewRes
+      ;(overviewDoc?.graphs?.vulnerabilities || []).forEach(bucket => {
+        const band = bucket.riskdesc?.toLowerCase()
+        const count = Number(bucket.count) || 0
+        if (band === 'informational') vulnCounts.info += count
+        else if (vulnCounts[band] !== undefined) vulnCounts[band] += count
+        // "Unknown" (an unparseable CVSS) is deliberately not plotted: it is a
+        // data-quality signal, not a severity.
       })
 
       // ZAP's riskdesc only ever says High/Medium/Low/Informational, so with
       // web scans as the only source the Critical figure was structurally
-      // always 0. Exploitation results are the one place genuinely critical
-      // findings come from, so they feed the same counters:
-      //   a confirmed compromise          -> critical
-      //   an exploit metasploit rates
-      //   excellent or great for a
-      //   service that is actually exposed -> high
-      const COMPROMISED = /session|shell|meterpreter|success|opened/i
+      // always 0. Exploitation results are where genuinely critical findings
+      // come from, so they feed the same counters. The severity rules live in
+      // utils/exploitSeverity, which is the one place new code should read
+      // them from; the four components/exploitation/* screens still inline
+      // their own denylist and have not been migrated.
       exploitScans.forEach(scan => {
         const logs = Array.isArray(scan.exploit_logs) ? scan.exploit_logs : []
-        const compromised = new Set()
-        logs.forEach(log => {
-          // "\_" paths are msf target sub-rows that older builds tried to run.
-          if (!String(log.path || '').includes('/')) return
-          if (COMPROMISED.test(String(log.exploitation_status || ''))) {
+        const owned = new Set()
+        logs.filter(log => isRealExploitPath(log.path)).forEach(log => {
+          if (isCompromised(log)) {
             vulnCounts.critical++
-            compromised.add(log.path)
+            owned.add(log.path)
+          } else if (isExploitedWithoutAccess(log)) {
+            vulnCounts.high++
+            owned.add(log.path)
           }
         })
+
         const found = Array.isArray(scan.exploits) ? scan.exploits : []
-        found.forEach(exploit => {
-          if (!String(exploit.path || '').includes('/')) return
-          if (compromised.has(exploit.path)) return   // already counted as critical
-          if (/excellent|great/i.test(String(exploit.rank || ''))) vulnCounts.high++
-        })
+        found.filter(e => isRealExploitPath(e.path) && !owned.has(e.path))
+          .forEach(e => { if (isHighRiskRank(e.rank)) vulnCounts.high++ })
       })
 
       // --- Compute defensive stats from SIEM ---

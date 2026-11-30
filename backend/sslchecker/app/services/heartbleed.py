@@ -30,6 +30,10 @@ def tls_version_from_number(num):
 def connect(target, port):
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # Every recv below blocks until the server answers. With no timeout a
+        # host that accepts the connection and stays silent kept the worker
+        # thread in get_response for good.
+        sock.settimeout(5)
         sock.connect((target, port))
         return sock
     except Exception as e:
@@ -101,7 +105,13 @@ def get_response(sock):
 
         payload = b''
         while len(payload) != length:
-            payload += sock.recv(length - len(payload))
+            chunk = sock.recv(length - len(payload))
+            if not chunk:
+                # recv returns b'' once the peer has closed. The loop used to
+                # add nothing and test the same length again, spinning on the
+                # CPU forever for a server that hung up mid-record.
+                return None, None, None
+            payload += chunk
 
         if not payload:
             return None, None, None
@@ -177,10 +187,15 @@ def check_heartbleed(host, port):
             }
 
         if server_version is True and message_type is True and success is True:
+            # A server that says nothing at all to the client hello has not been
+            # tested for anything. This used to answer "probably safe" with
+            # heartbleed False, which the UI rendered as a green "Heartbleed:
+            # Safe" - a pass for a handshake that never happened.
             return {
-                "success": True,
-                "response": "Server didn't respond to the client hello. Probably safe",
-                "heartbleed": False
+                "success": False,
+                "response": "Server did not respond to the client hello, so the "
+                            "heartbeat could not be tested",
+                "heartbleed": None
             }
 
         if server_version is not None and message_type is not None and success is True:
@@ -193,10 +208,14 @@ def check_heartbleed(host, port):
         while True:
             t, v, p = get_response(sock)
             if t is None:
+                # No server hello means no handshake, which means no heartbeat
+                # was ever sent. Another pass reported for a test that did not
+                # run.
                 return {
-                    "success": True,
-                    "response": "Server closed connection without sending server hello",
-                    "heartbleed": False,
+                    "success": False,
+                    "response": "Server closed the connection without sending a "
+                                "server hello, so the heartbeat could not be tested",
+                    "heartbleed": None,
                 }
             if t == 22 and p[0] == 0x0E:
                 break

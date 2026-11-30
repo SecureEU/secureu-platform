@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS scans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     host TEXT,
+    port INTEGER,
     server_type TEXT,
     ssl_version TEXT,
     cipher TEXT,

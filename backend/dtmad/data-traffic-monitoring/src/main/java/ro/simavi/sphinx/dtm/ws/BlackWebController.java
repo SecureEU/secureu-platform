@@ -53,6 +53,10 @@ public class BlackWebController extends CacheableController{
     @ApiIgnore
     @PostMapping("/save")
     private ResponseModel save(@RequestBody @Valid BlackWebEntity blackWebEntity, BindingResult bindingResult, Model model, Principal principal) {
+        if (bindingResult.hasErrors()) {
+            return getResponseModel(Boolean.FALSE);
+        }
+
         blackWebService.save(blackWebEntity);
         blackWebAlertService.clearCache();
 

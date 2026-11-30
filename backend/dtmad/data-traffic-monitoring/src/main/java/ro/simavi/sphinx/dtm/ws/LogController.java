@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import javax.servlet.http.HttpServletResponse;
 import java.io.BufferedInputStream;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -25,31 +26,26 @@ public class LogController {
     @Autowired
     private Environment environment;
 
-    private static final Logger logger = LoggerFactory.getLogger(StatisticsController.class);
+    private static final Logger logger = LoggerFactory.getLogger(LogController.class);
 
     @RequestMapping(value = "show", method = RequestMethod.GET)
-    public void getFile(HttpServletResponse response) {
-        try {
+    public void getFile(HttpServletResponse response) throws IOException {
 
-            String loggingFileName = environment.getProperty("logging.file.name");
-            logger.info("display log file from: "+loggingFileName);
+        File logFile = resolveLogFile();
+        logger.info("display log file from: " + logFile.getAbsolutePath());
 
-            InputStream is = new BufferedInputStream(new FileInputStream(loggingFileName));
+        try (InputStream is = new BufferedInputStream(new FileInputStream(logFile))) {
+            response.setContentType(MediaType.TEXT_PLAIN_VALUE);
             org.apache.commons.io.IOUtils.copy(is, response.getOutputStream());
             response.flushBuffer();
-
-        } catch (Exception ex) {
-            logger.info("download log file - error");
-            throw new RuntimeException("IOError writing file to output stream");
         }
-
     }
 
     @RequestMapping("/download")
     public ResponseEntity<InputStreamResource> downloadFile1() throws IOException {
 
-        String loggingFileName = environment.getProperty("logging.file.name");
-        InputStreamResource resource = new InputStreamResource(new FileInputStream(loggingFileName));
+        File logFile = resolveLogFile();
+        InputStreamResource resource = new InputStreamResource(new FileInputStream(logFile));
 
         return ResponseEntity.ok()
                 // Content-Disposition
@@ -57,6 +53,22 @@ public class LogController {
                 // Content-Type
                 .contentType(MediaType.TEXT_PLAIN)
                 .body(resource);
+    }
+
+    /**
+     * logging.file.name is optional and the file only exists once the first rollover happened,
+     * so both cases have to answer 404 instead of blowing up inside the handler.
+     */
+    private File resolveLogFile() {
+        String loggingFileName = environment.getProperty("logging.file.name");
+        if (loggingFileName==null || loggingFileName.trim().isEmpty()) {
+            throw new ResourceNotFoundException("no log file is configured (logging.file.name)");
+        }
+        File logFile = new File(loggingFileName);
+        if (!logFile.isFile() || !logFile.canRead()) {
+            throw new ResourceNotFoundException("log file is not readable");
+        }
+        return logFile;
     }
 
 }

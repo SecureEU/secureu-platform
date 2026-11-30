@@ -84,7 +84,29 @@ else
         done
     ) &
 
-    curl -sO https://packages.wazuh.com/4.14/wazuh-install.sh && bash ./wazuh-install.sh -a --all-in-one && touch "$WAZUH_MARKER"
+    # Re-installing over the wreckage of a previous attempt needs -o.
+    #
+    # Observed on clone-1, 2026-11-10: the container was recreated, so
+    # /var/ossec was gone, but the rpm database and /etc/yum.repos.d/wazuh.repo
+    # survived in the image layer. The assistant then logged
+    #   ERROR: Wazuh manager already installed.
+    #   ERROR: Wazuh indexer already installed.
+    # installed the manager anyway, failed to find filebeat
+    #   No match for argument: filebeat-7.10.2-*
+    #   ERROR: Filebeat installation failed.
+    # and - this is the part that matters - ROLLED BACK the whole install it
+    # had just completed, leaving the box with no SIEM at all and no retry.
+    # The same command with -o succeeded. So when the marker says this is not
+    # a first install but the installer's leftovers are present, overwrite
+    # rather than hand it a half-state it reacts to by destroying everything.
+    WAZUH_INSTALL_FLAGS="-a --all-in-one"
+    if [ -f /etc/yum.repos.d/wazuh.repo ] || rpm -q wazuh-manager >/dev/null 2>&1; then
+        echo "Previous Wazuh install artifacts found; re-installing with --overwrite"
+        WAZUH_INSTALL_FLAGS="$WAZUH_INSTALL_FLAGS -o"
+    fi
+
+    # shellcheck disable=SC2086 # the flags are a word list on purpose
+    curl -sO https://packages.wazuh.com/4.14/wazuh-install.sh && bash ./wazuh-install.sh $WAZUH_INSTALL_FLAGS && touch "$WAZUH_MARKER"
 fi
 
 # Extract the first indexer username and password
@@ -93,6 +115,22 @@ tar -O -xvf wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt | aw
     /indexer_password:/ { if (found) { password=$2; exit } }
     END { print "INDEXER_USERNAME=" username "\nINDEXER_PASSWORD=" password }
 ' > /seuxdr/manager/.env
+
+# Authentication settings (AUTH-CONTRACT.md). The manager refuses to start
+# without JWT_SECRET, and systemd hands it this file through
+# EnvironmentFile=-/seuxdr/manager/.env (written further down). They have to be
+# appended here rather than by the caller afterwards, because the awk above
+# truncates this file with `>` and because the `systemctl restart` at the end of
+# this script starts the manager immediately.
+#
+# backend/start.sh passes the values in with `docker exec -e NAME` (no value on
+# the command line, so the secret never reaches a process listing).
+{
+    printf 'JWT_SECRET=%s\n' "${JWT_SECRET:?JWT_SECRET is not set - run SEUXDR via backend/start.sh, which sources gen-secrets.sh}"
+    printf 'AUTH_ENFORCED=%s\n' "${AUTH_ENFORCED:-true}"
+    printf 'DASHBOARD_ORIGIN=%s\n' "${DASHBOARD_ORIGIN:-http://localhost:3000}"
+} >> /seuxdr/manager/.env
+chmod 600 /seuxdr/manager/.env
 
 if ! grep -q '<location>/var/seuxdr/manager/queue/*.log</location>' /var/ossec/etc/ossec.conf; then
     awk '

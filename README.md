@@ -83,26 +83,23 @@ because VirtualBox NAT (slirp) does not expose raw packets to af-packet:
 sudo SERVER_IP=192.168.56.10 CAPTURE_INTERFACE=enp0s8 ./install.sh
 ```
 
-## Quick Start (Ansible)
+## Deployment
 
-Deploy the entire platform to a fresh Ubuntu server with a single command:
+`./install.sh` is the only supported install path. It provisions dependencies,
+generates per-deployment secrets, builds the frontend, writes the systemd units
+and starts all ten service groups.
 
-```bash
-# 1. Install Ansible on your local machine
-pip install ansible
-
-# 2. Configure target server
-cp inventory.yml.example inventory.yml
-vi inventory.yml    # set your server IP and SSH user
-
-# 3. Configure variables
-vi vars.yml         # set jwt_secret, mongodb credentials
-
-# 4. Deploy
-ansible-playbook -i inventory.yml deploy.yml
-```
-
-The playbook automatically installs all dependencies (Docker, Node.js 20, Go 1.22, Java 17), copies the platform to `/opt/secur-eu/`, builds the frontend, and starts everything via systemd.
+The Ansible playbook that used to be documented here (`deploy.yml`,
+`inventory.yml.example`, `vars.yml.example`) has been removed. It had not been
+touched since the initial release while `install.sh` was iterated 21 times, and
+it could not produce a working install: it never built the pentest binary (it
+tested for a `main.go` that does not exist — the entrypoint is `server/server.go`),
+it had no Maven step at all, so both Java applications started with `-jar`
+against a path that was never built, it had no secret-generation step, so its
+`MONGODB_URI` could never match the generated password, and its
+`TimeoutStartSec` was short enough to have systemd kill the install part-way
+through. Maintaining it meant keeping ~400 lines of `install.sh` logic correct in
+a second, untested dialect.
 
 ## Manual Installation
 
@@ -172,9 +169,8 @@ cd /opt/secur-eu/backend
 
 ```
 secureu-platform/
-├── deploy.yml                # Ansible deployment playbook
-├── inventory.yml.example     # Target server template
-├── vars.yml                  # Deployment variables
+├── install.sh                # The supported installer
+├── run-tests.sh              # Runs every test suite
 │
 ├── frontend/                 # Next.js dashboard
 │   ├── app/                  # Pages and API routes
@@ -224,4 +220,24 @@ secureu-platform/
 
 ## License
 
-This project is developed as part of the SECUR-EU research initiative.
+Copyright 2026 The SECUR-EU Consortium.
+
+The SECUR-EU Platform is free and open source software, licensed under the
+[Apache License, Version 2.0](LICENSE). You may use, modify and redistribute it,
+including in commercial and closed-source products, provided you keep the licence
+and copyright notice and state any changes you made. The licence includes an
+express patent grant from every contributor. The software is provided "AS IS",
+without warranty or condition of any kind.
+
+Any organisation — including any small or medium-sized enterprise — may download
+and run the platform from <https://github.com/SecureEU/secureu-platform> at no
+cost. There is no licence key, registration or per-seat fee.
+
+What is licensed here is the platform itself: the dashboard, the backend services,
+the orchestration layer and the installer. The security tools the platform drives
+(nmap, OWASP ZAP, the Metasploit Framework, Wazuh, OpenSearch, Logstash) are not
+redistributed with it — they are fetched at install or scan time from their own
+publishers and remain under their own licences. See [NOTICE](NOTICE) for the list.
+
+Developed as part of the SECUR-EU project, co-funded by the European Union under
+the Digital Europe Programme (DIGITAL-ECCC-2022-101020560).

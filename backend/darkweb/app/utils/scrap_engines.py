@@ -1,4 +1,5 @@
 import math
+import os
 import time
 import requests
 from bs4 import BeautifulSoup
@@ -8,6 +9,22 @@ from urllib.parse import quote
 from utils.file_helpers import clear, save_results
 import re
 ################################################## Common functions ##################################################
+
+# Every engine is reached over Tor, where a slow or hostile remote would
+# otherwise keep a worker process blocked forever: requests has no default
+# timeout at all.
+REQUEST_TIMEOUT = (
+    int(os.environ.get("DARKWEB_CONNECT_TIMEOUT", "60")),
+    int(os.environ.get("DARKWEB_READ_TIMEOUT", "120")),
+)  # (connect, read) seconds
+
+
+class TorSession(requests.Session):
+    """requests.Session that always carries a timeout, including on redirects."""
+
+    def request(self, *args, **kwargs):
+        kwargs.setdefault("timeout", REQUEST_TIMEOUT)
+        return super().request(*args, **kwargs)
 
 
 def run_method(new_engine, parser_args, proxies, supported_engines, desktop_agents):
@@ -23,11 +40,19 @@ def run_method(new_engine, parser_args, proxies, supported_engines, desktop_agen
     """
     method_name = new_engine
     ret = []
+    engine_func = globals().get(method_name)
+    # Only a configured engine name may select a function: `globals()` also holds
+    # imported helpers, and the name originates from a request parameter.
+    if method_name not in supported_engines or not callable(engine_func):
+        print(f'No scraper implemented for engine {method_name!r}, skipping.')
+        return []
     try:
-        ret = globals()[method_name](parser_args.search, parser_args, proxies, supported_engines, desktop_agents)
+        ret = engine_func(parser_args.search, parser_args, proxies, supported_engines, desktop_agents)
     except Exception as e:
-        print(f'Exception occurred: {e}')
-    return ret  
+        print(f'Exception occurred in {method_name}: {type(e).__name__}: {str(e)[:200]}')
+    if not isinstance(ret, list):
+        return []
+    return ret
 
 
 def ahmia(searchstr, args, proxies, supported_engines, desktop_agents):
@@ -38,7 +63,7 @@ def ahmia(searchstr, args, proxies, supported_engines, desktop_agents):
 
     pos = get_proc_pos()
     with tqdm(total=1, initial=0, desc=get_tqdm_desc("Ahmia", pos), position=pos) as progress_bar:
-        s = requests.Session()
+        s = TorSession()
         s.proxies = proxies
         s.headers.update(headers)
         form_resp = s.get(base + "/search/")
@@ -48,7 +73,7 @@ def ahmia(searchstr, args, proxies, supported_engines, desktop_agents):
         soup = BeautifulSoup(response.text, 'html5lib')
         results = link_finder("ahmia", soup, args)
         progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
 
     return results
 
@@ -59,7 +84,7 @@ def darksearchio(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
         resp = s.get(darksearchio_url.format(quote(searchstr), 1))
@@ -67,30 +92,36 @@ def darksearchio(searchstr, args, proxies, supported_engines, desktop_agents):
         page_number = 1
         if resp.status_code == 200:
             resp = resp.json()
-            if 'last_page' in resp:
-                page_number = resp['last_page']
+            if not isinstance(resp, dict):
+                return []
+            try:
+                page_number = int(resp.get('last_page', 1))
+            except (TypeError, ValueError):
+                page_number = 1
             if page_number > max_nb_page:
                 page_number = max_nb_page
         else:
-            return
+            return []
 
         pos = get_proc_pos()
         with tqdm(total=page_number, initial=0, desc=get_tqdm_desc("DarkSearch (.io)", pos), position=pos) \
                 as progress_bar:
 
-            results = link_finder("darksearchio", resp['data'], args)
+            results = link_finder("darksearchio", resp.get('data', []), args)
             progress_bar.update()
 
             for n in range(2, page_number + 1):
                 resp = s.get(darksearchio_url.format(quote(searchstr), n))
                 if resp.status_code == 200:
                     resp = resp.json()
-                    results = results + link_finder("darksearchio", resp['data'], args)
+                    if not isinstance(resp, dict):
+                        break
+                    results = results + link_finder("darksearchio", resp.get('data', []), args)
                     progress_bar.update()
                 else:
                     # Current page results will be lost, but we will try to continue after a short sleep
                     time.sleep(1)
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -100,7 +131,7 @@ def clone_systems_engine(searchstr, args, proxies, supported_engines, desktop_ag
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -132,7 +163,7 @@ def clone_systems_engine(searchstr, args, proxies, supported_engines, desktop_ag
                     break
                 results = results + ret
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -143,8 +174,8 @@ def notevil(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    # Do not use requests.Session() here (by experience less results would be got)
-    req = requests.get(notevil_url1.format(quote(searchstr)), proxies=proxies, headers=random_headers(desktop_agents))
+    # Do not use a requests.Session() here (by experience less results would be got)
+    req = requests.get(notevil_url1.format(quote(searchstr)), proxies=proxies, headers=random_headers(desktop_agents), timeout=REQUEST_TIMEOUT)
     soup = BeautifulSoup(req.text, 'html5lib')
 
     page_number = 1
@@ -165,12 +196,12 @@ def notevil(searchstr, args, proxies, supported_engines, desktop_agents):
             start = (int(n - 1) * num_rows)
             req = requests.get(notevil_url2.format(quote(searchstr), start, num_rows),
                                proxies=proxies,
-                               headers=random_headers(desktop_agents))
+                               headers=random_headers(desktop_agents), timeout=REQUEST_TIMEOUT)
             soup = BeautifulSoup(req.text, 'html5lib')
             results = results + link_finder("notevil", soup, args)
             progress_bar.update()
             time.sleep(1)
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -181,7 +212,7 @@ def darksearchenginer(searchstr, args, proxies, supported_engines, desktop_agent
         max_nb_page = args.limit
     page_number = 1
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -207,7 +238,7 @@ def darksearchenginer(searchstr, args, proxies, supported_engines, desktop_agent
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("darksearchenginer", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -217,11 +248,11 @@ def phobos(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
-        resp = s.get(phobos_url.format(quote(searchstr), 1), proxies=proxies, headers=random_headers(desktop_agents))
+        resp = s.get(phobos_url.format(quote(searchstr), 1), proxies=proxies, headers=random_headers(desktop_agents), timeout=REQUEST_TIMEOUT)
         soup = BeautifulSoup(resp.text, 'html5lib')
 
         page_number = 1
@@ -239,11 +270,11 @@ def phobos(searchstr, args, proxies, supported_engines, desktop_agents):
 
             for n in range(2, page_number + 1):
                 resp = s.get(phobos_url.format(quote(searchstr), n), proxies=proxies,
-                             headers=random_headers(desktop_agents))
+                             headers=random_headers(desktop_agents), timeout=REQUEST_TIMEOUT)
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("phobos", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -256,7 +287,7 @@ def onionsearchserver(searchstr, args, proxies, supported_engines, desktop_agent
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -291,7 +322,7 @@ def onionsearchserver(searchstr, args, proxies, supported_engines, desktop_agent
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("onionsearchserver", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -301,11 +332,11 @@ def torgle(searchstr, args, proxies, supported_engines, desktop_agents):
     pos = get_proc_pos()
     with tqdm(total=1, initial=0, desc=get_tqdm_desc("Torgle", pos), position=pos) as progress_bar:
         response = requests.get(torgle_url.format(quote(searchstr)), proxies=proxies,
-                                headers=random_headers(desktop_agents))
+                                headers=random_headers(desktop_agents), timeout=REQUEST_TIMEOUT)
         soup = BeautifulSoup(response.text, 'html5lib')
         results = link_finder("torgle", soup, args)
         progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -316,7 +347,7 @@ def onionsearchengine(searchstr, args, proxies, supported_engines, desktop_agent
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -344,7 +375,7 @@ def onionsearchengine(searchstr, args, proxies, supported_engines, desktop_agent
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("onionsearchengine", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -354,7 +385,7 @@ def tordex(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -381,7 +412,7 @@ def tordex(searchstr, args, proxies, supported_engines, desktop_agents):
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("tordex", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -391,7 +422,7 @@ def tor66(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -418,7 +449,7 @@ def tor66(searchstr, args, proxies, supported_engines, desktop_agents):
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("tor66", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -428,11 +459,11 @@ def tormax(searchstr, args, proxies, supported_engines, desktop_agents):
     pos = get_proc_pos()
     with tqdm(total=1, initial=0, desc=get_tqdm_desc("Tormax", pos), position=pos) as progress_bar:
         response = requests.get(tormax_url.format(quote(searchstr)), proxies=proxies,
-                                headers=random_headers(desktop_agents))
+                                headers=random_headers(desktop_agents), timeout=REQUEST_TIMEOUT)
         soup = BeautifulSoup(response.text, 'html5lib')
         results = link_finder("tormax", soup, args)
         progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -445,7 +476,7 @@ def haystack(searchstr, args, proxies, supported_engines, desktop_agents):
         max_nb_page = args.limit
     offset_coeff = 20
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -472,7 +503,7 @@ def haystack(searchstr, args, proxies, supported_engines, desktop_agents):
                 it += 1
                 if it >= max_nb_page or len(ret) == 0:
                     continue_processing = False
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -483,7 +514,7 @@ def multivac(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -509,7 +540,7 @@ def multivac(searchstr, args, proxies, supported_engines, desktop_agents):
                 progress_bar.update()
                 if len(ret) == 0 or page_to_request >= max_nb_page:
                     continue_processing = False
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -524,7 +555,7 @@ def evosearch(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -550,7 +581,7 @@ def evosearch(searchstr, args, proxies, supported_engines, desktop_agents):
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("evosearch", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -558,7 +589,7 @@ def deeplink(searchstr, args, proxies, supported_engines, desktop_agents):
     deeplink_url1 = supported_engines['deeplink'] + "/index.php"
     deeplink_url2 = supported_engines['deeplink'] + "/?search={}&type=verified"
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
         s.get(deeplink_url1)
@@ -569,7 +600,7 @@ def deeplink(searchstr, args, proxies, supported_engines, desktop_agents):
             soup = BeautifulSoup(response.text, 'html5lib')
             results = link_finder("deeplink", soup, args)
             progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -580,7 +611,7 @@ def torgle1(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -608,7 +639,7 @@ def torgle1(searchstr, args, proxies, supported_engines, desktop_agents):
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("torgle1", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -618,7 +649,7 @@ def demon(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -644,7 +675,7 @@ def demon(searchstr, args, proxies, supported_engines, desktop_agents):
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("demon", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -654,11 +685,11 @@ def torch(searchstr, args, proxies, supported_engines, desktop_agents):
     pos = get_proc_pos()
     with tqdm(total=1, initial=0, desc=get_tqdm_desc("torch", pos), position=pos) as progress_bar:
         response = requests.get(torch_url.format(quote(searchstr)), proxies=proxies,
-                                headers=random_headers(desktop_agents))
+                                headers=random_headers(desktop_agents), timeout=REQUEST_TIMEOUT)
         soup = BeautifulSoup(response.text, 'html5lib')
         results = link_finder("torch", soup, args)
         progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -668,7 +699,7 @@ def senator(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -695,7 +726,7 @@ def senator(searchstr, args, proxies, supported_engines, desktop_agents):
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("senator", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results
 
 
@@ -705,7 +736,7 @@ def excavator(searchstr, args, proxies, supported_engines, desktop_agents):
     if args.limit != 0:
         max_nb_page = args.limit
 
-    with requests.Session() as s:
+    with TorSession() as s:
         s.proxies = proxies
         s.headers = random_headers(desktop_agents)
 
@@ -734,5 +765,5 @@ def excavator(searchstr, args, proxies, supported_engines, desktop_agents):
                 soup = BeautifulSoup(resp.text, 'html5lib')
                 results = results + link_finder("excavator", soup, args)
                 progress_bar.update()
-    save_results(results, args)
+    return save_results(results, args)
     return results

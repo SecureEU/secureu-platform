@@ -18,6 +18,8 @@ export default function AssetDiscoveryTab() {
   const [addForm, setAddForm] = useState({ name: '', description: '', ip: '', physicalAddress: '' })
   const [promoteId, setPromoteId] = useState(null)
   const [promoteForm, setPromoteForm] = useState({ name: '', description: '' })
+  // Write failures used to go to console.error only, so a rejected save still looked successful.
+  const [actionError, setActionError] = useState(null)
 
   useEffect(() => {
     loadData()
@@ -48,11 +50,13 @@ export default function AssetDiscoveryTab() {
   const handleDelete = async (id) => {
     if (!confirm('Delete this asset?')) return
     setActionLoading(`delete-${id}`)
+    setActionError(null)
     try {
       await deleteAsset(id)
       await loadData()
     } catch (err) {
       console.error('Delete asset failed:', err)
+      setActionError(`Delete asset failed: ${err.message}`)
     } finally {
       setActionLoading(null)
     }
@@ -62,6 +66,7 @@ export default function AssetDiscoveryTab() {
     if (promoteId === asset.id) {
       // Submit promotion
       setActionLoading(`promote-${asset.id}`)
+      setActionError(null)
       try {
         await saveAsset({ ...asset, name: promoteForm.name, description: promoteForm.description, typeId: 1 })
         setPromoteId(null)
@@ -69,6 +74,7 @@ export default function AssetDiscoveryTab() {
         await loadData()
       } catch (err) {
         console.error('Promote asset failed:', err)
+        setActionError(`Promote asset failed: ${err.message}`)
       } finally {
         setActionLoading(null)
       }
@@ -81,6 +87,7 @@ export default function AssetDiscoveryTab() {
   const handleAddKnown = async () => {
     if (!addForm.name || !addForm.physicalAddress) return
     setActionLoading('add-asset')
+    setActionError(null)
     try {
       await saveAsset({ ...addForm, typeId: 1 })
       setShowAddForm(false)
@@ -88,6 +95,7 @@ export default function AssetDiscoveryTab() {
       await loadData()
     } catch (err) {
       console.error('Add asset failed:', err)
+      setActionError(`Add asset failed: ${err.message}`)
     } finally {
       setActionLoading(null)
     }
@@ -116,6 +124,13 @@ export default function AssetDiscoveryTab() {
 
   return (
     <div className="space-y-6">
+      {actionError && (
+        <div className="flex items-start gap-2 bg-red-50 border border-red-200 text-red-700 rounded-xl p-3">
+          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          <p className="text-sm">{actionError}</p>
+        </div>
+      )}
+
       {/* Summary */}
       <div className="grid grid-cols-3 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-4">

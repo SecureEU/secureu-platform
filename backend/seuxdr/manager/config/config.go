@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/joho/godotenv"
 	"github.com/tkanos/gonfig"
@@ -23,9 +24,8 @@ type Configuration struct {
 	DOMAIN        string
 	USE_SYSTEM_CA bool
 
-	TLS_PORT      int
-	MTLS_PORT     int
-	FRONTEND_PORT int
+	TLS_PORT  int
+	MTLS_PORT int
 
 	ENV                  string
 	LOG_DEPOSIT          string
@@ -40,13 +40,13 @@ type Configuration struct {
 
 	// ACTIVE_RESPONSE configures the active response system for automated threat response
 	ACTIVE_RESPONSE struct {
-		ENABLED           bool // Enable/disable the active response system
-		POLLING_INTERVAL  int  // Alert polling interval in seconds (default: 30)
-		MIN_RULE_LEVEL    int  // Minimum Wazuh rule level to trigger response (default: 10, range: 0-15)
-		MAX_ALERTS_BATCH  int  // Maximum alerts to process per batch (default: 100)
-		COOLDOWN_PERIOD   int  // Cooldown between same commands in seconds (default: 300/5min)
-		COMMAND_TIMEOUT   int  // Command execution timeout in seconds (default: 30)
-		CLEANUP_INTERVAL  int  // Cleanup interval for expired commands in seconds (default: 60)
+		ENABLED          bool // Enable/disable the active response system
+		POLLING_INTERVAL int  // Alert polling interval in seconds (default: 30)
+		MIN_RULE_LEVEL   int  // Minimum Wazuh rule level to trigger response (default: 10, range: 0-15)
+		MAX_ALERTS_BATCH int  // Maximum alerts to process per batch (default: 100)
+		COOLDOWN_PERIOD  int  // Cooldown between same commands in seconds (default: 300/5min)
+		COMMAND_TIMEOUT  int  // Command execution timeout in seconds (default: 30)
+		CLEANUP_INTERVAL int  // Cleanup interval for expired commands in seconds (default: 60)
 	}
 
 	DATABASE struct {
@@ -254,20 +254,20 @@ func validateActiveResponseConfig(config Configuration) error {
 
 func getConfig() Configuration {
 	configuration := Configuration{}
-	
+
 	// Try to find config file in different possible locations
 	configPaths := []string{
-		"manager.yaml",                    // Current directory
-		"../manager.yaml",                 // Parent directory
-		"../../manager.yaml",              // Two levels up
-		"../../../manager.yaml",           // Three levels up (for deep temp dirs)
+		"manager.yaml",          // Current directory
+		"../manager.yaml",       // Parent directory
+		"../../manager.yaml",    // Two levels up
+		"../../../manager.yaml", // Three levels up (for deep temp dirs)
 	}
-	
+
 	// Check for environment variable override
 	if configDir := os.Getenv("SEUXDR_CONFIG_DIR"); configDir != "" {
 		configPaths = append([]string{filepath.Join(configDir, "manager.yaml")}, configPaths...)
 	}
-	
+
 	var err error
 	for _, configPath := range configPaths {
 		err = gonfig.GetConf(configPath, &configuration)
@@ -275,12 +275,20 @@ func getConfig() Configuration {
 			break // Successfully loaded config
 		}
 	}
-	
+
 	if err != nil {
 		log.Printf("failed to load manager.yaml from any location: %v", err)
 	}
 
 	if configuration.ENV == "" {
+		configuration.ENV = "TEST"
+	}
+
+	// `go test` names its binary "<pkg>.test". The checked-in manager.yaml sets
+	// env: PROD, and this config is read from a package-level var at import
+	// time -- before TestMain can override anything -- so without this the test
+	// suite inherits production paths and tries to mkdir /var/seuxdr.
+	if strings.HasSuffix(os.Args[0], ".test") {
 		configuration.ENV = "TEST"
 	}
 
@@ -335,10 +343,6 @@ func getConfig() Configuration {
 	if configuration.MTLS_PORT == 0 {
 		configuration.MTLS_PORT = 8443
 	}
-	if configuration.FRONTEND_PORT == 0 {
-		configuration.FRONTEND_PORT = 8080
-	}
-
 	if configuration.CERTS.JWT.PRIVATE_KEY == "" {
 		configuration.CERTS.JWT.PRIVATE_KEY = "certs/jwt_private.key"
 	}

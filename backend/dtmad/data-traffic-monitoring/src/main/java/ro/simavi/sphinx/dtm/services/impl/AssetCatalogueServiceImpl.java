@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import ro.simavi.sphinx.dtm.ws.ResourceNotFoundException;
 import ro.simavi.sphinx.dtm.entities.AssetCatalogueEntity;
 import ro.simavi.sphinx.dtm.jpa.repositories.AssetCatalogueRepository;
 import ro.simavi.sphinx.dtm.model.AssetModel;
@@ -67,20 +68,33 @@ public class AssetCatalogueServiceImpl implements AssetCatalogueService {
         //TypeId = 1 - assetCatalog
         //TypeId = 2 - assetDescovery
         AssetCatalogueEntity assetCatalogueEntity = toAssetCatalogueEntity(assetModel);
+        if (assetCatalogueEntity==null){
+            // toAssetCatalogueEntity() only maps addresses that are already in the catalogue
+            throw ResourceNotFoundException.of("asset", assetModel.getPhysicalAddress());
+        }
 
-        if ((assetCatalogueEntity.getId() != null) && (assetCatalogueEntity.getTypeId() == 1)){
+        AssetCatalogueEntity savedEntity;
+        if (assetCatalogueEntity.getId() != null){
             Optional<AssetCatalogueEntity> assetCatalogueEntityOptional = assetCatalogueRepository.findById(assetCatalogueEntity.getId());
             if (assetCatalogueEntityOptional.isPresent()){
                 AssetCatalogueEntity assetCatalogueEntityOld = assetCatalogueEntityOptional.get();
                 assetCatalogueEntityOld.setName(assetCatalogueEntity.getName());
                 assetCatalogueEntityOld.setDescription(assetCatalogueEntity.getDescription());
-                this.assetCatalogueRepository.save(assetCatalogueEntityOld);
+                // Promoting a discovered device IS the typeId 2 -> 1 transition: without this the
+                // row stayed at typeId=2 and refreshDiscovery() below then deleted the very row
+                // this call had just written, so "promote to known" made the device disappear.
+                assetCatalogueEntityOld.setTypeId(assetCatalogueEntity.getTypeId());
+                savedEntity = this.assetCatalogueRepository.save(assetCatalogueEntityOld);
+            }else{
+                // the id vanished between read and write - insert instead of losing the asset
+                assetCatalogueEntity.setId(null);
+                savedEntity = this.assetCatalogueRepository.save(assetCatalogueEntity);
             }
         }else{
-            this.assetCatalogueRepository.save(assetCatalogueEntity);
+            savedEntity = this.assetCatalogueRepository.save(assetCatalogueEntity);
         }
 
-        if (assetCatalogueEntity!=null && (assetCatalogueEntity.getTypeId() == 1)) {
+        if (savedEntity.getTypeId() != null && savedEntity.getTypeId() == 1L) {
             // put on topic: dtm-asset
 
             SphinxModel sphinxModel =  assetModel.getSphinx();
@@ -88,48 +102,56 @@ public class AssetCatalogueServiceImpl implements AssetCatalogueService {
                 sphinxModel = SphinxModelHelper.getSphinxModel("tshark");
             }
             AssetModel responseAssetModel = new AssetModel();
-            responseAssetModel.setId(assetCatalogueEntity.getId().toString());
+            responseAssetModel.setId(savedEntity.getId()==null?null:savedEntity.getId().toString());
             responseAssetModel.setSphinx(sphinxModel);
-            responseAssetModel.setDescription(assetCatalogueEntity.getDescription());
-            responseAssetModel.setPhysicalAddress(assetCatalogueEntity.getPhysicalAddress());
-            responseAssetModel.setTimestamp(assetCatalogueEntity.getCreatedDate());
+            responseAssetModel.setDescription(savedEntity.getDescription());
+            responseAssetModel.setPhysicalAddress(savedEntity.getPhysicalAddress());
+            responseAssetModel.setTimestamp(savedEntity.getCreatedDate());
             responseAssetModel.setStatus("allowed");
-            responseAssetModel.setName(assetCatalogueEntity.getName());
-            responseAssetModel.setIp(assetCatalogueEntity.getIp());
-            responseAssetModel.setLastTouch(assetCatalogueEntity.getLastTouchDate());
+            responseAssetModel.setName(savedEntity.getName());
+            responseAssetModel.setIp(savedEntity.getIp());
+            responseAssetModel.setLastTouch(savedEntity.getLastTouchDate());
             messagingSystemService.sendAsset(responseAssetModel);
         }
 
-
-        if(assetCatalogueEntity != null) {
-            this.refreshDiscovery(assetCatalogueEntity);
-        }
+        this.refreshDiscovery(savedEntity);
         this.clearCache();
     }
 
     private AssetCatalogueEntity toAssetCatalogueEntity(AssetModel assetModel) {
         List<AssetCatalogueEntity> list = IteratorUtils.toList(assetCatalogueRepository.findAll().iterator());
-        for(AssetCatalogueEntity oldAssetCatalogueEntity: list){
-            if ((assetModel.getPhysicalAddress().equals(oldAssetCatalogueEntity.getPhysicalAddress()))){
-                AssetCatalogueEntity newAssetCatalogueEntity = new AssetCatalogueEntity();
-                if (!StringUtils.isEmpty(assetModel.getId())){
-                    Long id = Long.parseLong(assetModel.getId());
-                    newAssetCatalogueEntity.setId(id);
-                }
-
-                newAssetCatalogueEntity.setPhysicalAddress(oldAssetCatalogueEntity.getPhysicalAddress());
-                newAssetCatalogueEntity.setIp(oldAssetCatalogueEntity.getIp());
-                newAssetCatalogueEntity.setLastTouchDate(oldAssetCatalogueEntity.getLastTouchDate());
-                newAssetCatalogueEntity.setTypeId(1L);
-
-                newAssetCatalogueEntity.setName(assetModel.getName());
-                newAssetCatalogueEntity.setDescription(assetModel.getDescription());
-
-                return newAssetCatalogueEntity;
+        // findAll() has no defined order, so when a MAC has both a catalogue (1) and a leftover
+        // discovery (2) row, update the catalogue one - promoting the discovery row instead would
+        // leave two typeId=1 rows behind (refreshDiscovery only prunes typeId=2).
+        AssetCatalogueEntity oldAssetCatalogueEntity = null;
+        for(AssetCatalogueEntity candidate: list){
+            if (!assetModel.getPhysicalAddress().equals(candidate.getPhysicalAddress())){
+                continue;
+            }
+            boolean isCatalogueRow = candidate.getTypeId()!=null && candidate.getTypeId() == 1L;
+            if (oldAssetCatalogueEntity==null || isCatalogueRow){
+                oldAssetCatalogueEntity = candidate;
             }
         }
-        return null;
+        if (oldAssetCatalogueEntity==null){
+            return null;
+        }
 
+        AssetCatalogueEntity newAssetCatalogueEntity = new AssetCatalogueEntity();
+        // The MAC identifies the device, so the row to update is the row that matched it. The id
+        // used to come from the request body, which can name a different device (or a row of the
+        // other type), and then the update landed on the wrong record.
+        newAssetCatalogueEntity.setId(oldAssetCatalogueEntity.getId());
+
+        newAssetCatalogueEntity.setPhysicalAddress(oldAssetCatalogueEntity.getPhysicalAddress());
+        newAssetCatalogueEntity.setIp(oldAssetCatalogueEntity.getIp());
+        newAssetCatalogueEntity.setLastTouchDate(oldAssetCatalogueEntity.getLastTouchDate());
+        newAssetCatalogueEntity.setTypeId(1L);
+
+        newAssetCatalogueEntity.setName(assetModel.getName());
+        newAssetCatalogueEntity.setDescription(assetModel.getDescription());
+
+        return newAssetCatalogueEntity;
     }
 
     @Override
@@ -316,10 +338,22 @@ public class AssetCatalogueServiceImpl implements AssetCatalogueService {
     }
     */
 
+    /**
+     * Drops the discovery (typeId=2) rows that the catalogue row now supersedes. The identity
+     * guard is what keeps this from deleting the row save() has just written: a promotion keeps
+     * the same id, so the row being refreshed must never be a candidate for deletion.
+     */
     private void refreshDiscovery(AssetCatalogueEntity catalogueEntity){
+        if (catalogueEntity==null || catalogueEntity.getPhysicalAddress()==null){
+            return;
+        }
         List<AssetCatalogueEntity> list = IteratorUtils.toList(assetCatalogueRepository.findAll().iterator());
             for(AssetCatalogueEntity discoveryEntity: list){
-                if ((discoveryEntity.getTypeId() == 2) && (catalogueEntity.getPhysicalAddress().equals(discoveryEntity.getPhysicalAddress()))){
+                if (discoveryEntity.getId()!=null && discoveryEntity.getId().equals(catalogueEntity.getId())){
+                    continue;
+                }
+                if (discoveryEntity.getTypeId()!=null && (discoveryEntity.getTypeId() == 2L)
+                        && (catalogueEntity.getPhysicalAddress().equals(discoveryEntity.getPhysicalAddress()))){
                     this.assetCatalogueRepository.deleteById(discoveryEntity.getId());
                 }
             }

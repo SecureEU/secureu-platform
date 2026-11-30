@@ -12,10 +12,10 @@ export default function OverviewTab({ data }) {
   return (
     <>
       <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4 mb-6">
-        <StatCard title="Total Alerts" value={data.summary?.alerts?.total} color="blue" />
+        <StatCard title="Total Alerts" value={data.summary?.alerts?.total} relation={data.summary?.alerts?.total_relation} color="blue" />
         <StatCard title="Critical Alerts" value={data.summary?.alerts?.critical} color="red" />
         <StatCard title="High Severity" value={data.summary?.alerts?.high} color="yellow" />
-        <StatCard title="DDOS Events" value={data.summary?.ddos?.total} color="purple" />
+        <StatCard title="DDOS Events" value={data.summary?.ddos?.total} relation={data.summary?.ddos?.total_relation} color="purple" />
         <StatCard title="Unique Sources" value={data.summary?.alerts?.unique_sources} color="green" />
         <StatCard title="DDOS Traffic" value={formatBytes(data.summary?.ddos?.total_bytes)} subtitle="to server" color="red" />
       </div>
@@ -29,7 +29,7 @@ export default function OverviewTab({ data }) {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-6">
         <MiraiStageChart data={data.alertStats?.by_mirai_stage} />
-        <ProtocolChart data={data.alertStats?.by_protocol} />
+        <ProtocolChart data={data.alertStats?.by_protocol} otherCount={data.alertStats?.by_protocol_other} />
         <TopAttackers attackers={data.topAttackers?.attackers} />
       </div>
 

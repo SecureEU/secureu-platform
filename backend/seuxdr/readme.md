@@ -31,6 +31,21 @@ SEUXDR is an open-source, host-based intrusion detection system (HIDS) designed 
 
 ## 🚀 Docker Setup
 
+> **`manager/manager.yaml` is generated, not tracked.** Only `manager/manager.yaml.example` is in
+> git (same for `localhost.ext` / `localhost.ext.example`), so a fresh clone has no
+> `manager/manager.yaml` at all. Running `docker compose up` directly, or any step below that
+> edits it, needs both seeded first:
+>
+> ```bash
+> cp manager/manager.yaml.example manager/manager.yaml
+> cp localhost.ext.example localhost.ext
+> ```
+>
+> As part of the SECUR-EU platform you do not do this by hand: `backend/start.sh` seeds both files
+> and patches the host IP into them. `setup-docker.sh` is the standalone installer and now seeds
+> `manager.yaml` itself - do not run it on a platform install, as it rewrites `docker-compose.yml`
+> and `Dockerfile` in place with answers `start.sh` has already decided.
+
 1. Clone the repository:
 
    ```bash

@@ -37,6 +37,7 @@ import {
   Cell,
   Legend
 } from 'recharts'
+import { apiFetch } from '@/utils/apiFetch';
 
 // Use local proxy to avoid CORS issues
 const API_URL = '/api/redflags'
@@ -79,6 +80,10 @@ export default function RedFlagsDashboard() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [logsLoading, setLogsLoading] = useState(false)
   const logsContainerRef = useRef(null)
+  // Highest incident id seen so far. Diffing against the previous *page* meant
+  // the counter was capped by `limit` and fired on any filter change, because a
+  // narrower filter returns ids the previous page happened not to contain.
+  const maxSeenIdRef = useRef(null)
 
   // Raw Logs State
   const [rawLogs, setRawLogs] = useState([])
@@ -93,9 +98,20 @@ export default function RedFlagsDashboard() {
 
   // Analytics State
   const [stats, setStats] = useState({})
+  // The hours the numbers in `stats` were actually fetched with. Labels are
+  // driven by this, not by `timeRange`: setStats ran only on success, so a
+  // failed fetch used to leave the previous range's numbers sitting under the
+  // new range's label.
+  const [statsHours, setStatsHours] = useState(null)
+  const [statsError, setStatsError] = useState(null)
   const [allTimeStats, setAllTimeStats] = useState({})
   const [timeRange, setTimeRange] = useState(24)
+  // Kept as text so the field can be cleared while typing. `Number('')` is 0,
+  // and hours=0 means all-time to the backend, which rendered as
+  // "Incidents Last 0 hours: <everything>".
+  const [timeRangeInput, setTimeRangeInput] = useState('24')
   const [analyticsLoading, setAnalyticsLoading] = useState(false)
+  const statsAbortRef = useRef(null)
 
   // Fetch analyzed logs (incidents)
   const fetchLogs = useCallback(async () => {
@@ -107,7 +123,7 @@ export default function RedFlagsDashboard() {
       if (hours) url += `&hours=${hours}`
 
       console.log('Fetching incidents from:', url)
-      const response = await fetch(url)
+      const response = await apiFetch(url)
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
 
@@ -115,11 +131,23 @@ export default function RedFlagsDashboard() {
 
       const incidents = Array.isArray(data) ? data : (data.incidents || [])
 
-      if (logs.length > 0 && incidents.length > 0) {
-        const currentIds = new Set(logs.map(l => l.id))
-        const newCount = incidents.filter(l => !currentIds.has(l.id)).length
-        setNewLogsCount(newCount)
-        setTimeout(() => setNewLogsCount(0), 10000)
+      // Count only ids above the high-water mark, so "new" means genuinely
+      // newly created rather than "not on the page I had before".
+      const ids = incidents.map(l => Number(l.id)).filter(Number.isFinite)
+      const highest = ids.length ? Math.max(...ids) : null
+
+      if (maxSeenIdRef.current !== null && highest !== null) {
+        const newCount = ids.filter(id => id > maxSeenIdRef.current).length
+        if (newCount > 0) {
+          setNewLogsCount(newCount)
+          setTimeout(() => setNewLogsCount(0), 10000)
+        }
+      }
+
+      if (highest !== null) {
+        maxSeenIdRef.current = maxSeenIdRef.current === null
+          ? highest
+          : Math.max(maxSeenIdRef.current, highest)
       }
 
       setLogs(incidents)
@@ -129,7 +157,7 @@ export default function RedFlagsDashboard() {
     } finally {
       setLogsLoading(false)
     }
-  }, [limit, severity, logType, hours, logs.length])
+  }, [limit, severity, logType, hours])
 
   // Fetch raw logs
   const fetchRawLogs = useCallback(async () => {
@@ -140,7 +168,7 @@ export default function RedFlagsDashboard() {
       if (rawSourceHost) url += `&source_host=${rawSourceHost}`
 
       console.log('Fetching raw logs from:', url)
-      const response = await fetch(url)
+      const response = await apiFetch(url)
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
 
@@ -164,28 +192,51 @@ export default function RedFlagsDashboard() {
 
   // Fetch statistics
   const fetchStats = useCallback(async () => {
+    // The quick-select buttons could previously be clicked faster than the
+    // requests returned, and whichever response arrived last won regardless of
+    // which range was selected. Abort the request in flight first.
+    statsAbortRef.current?.abort()
+    const controller = new AbortController()
+    statsAbortRef.current = controller
+
+    const requestedHours = timeRange
+
     setAnalyticsLoading(true)
+    setStatsError(null)
     try {
-      // Fetch stats for selected time range
-      console.log('Fetching statistics from:', `${API_URL}?endpoint=statistics&hours=${timeRange}`)
-      const response = await fetch(`${API_URL}?endpoint=statistics&hours=${timeRange}`)
+      const response = await apiFetch(
+        `${API_URL}?endpoint=statistics&hours=${requestedHours}`,
+        { signal: controller.signal }
+      )
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
 
       const data = await response.json()
+      // Numbers and the range they describe are set together, so a label can
+      // never get ahead of the data under it.
       setStats(data)
+      setStatsHours(requestedHours)
 
       // Fetch all-time stats (1 year)
-      const allTimeResponse = await fetch(`${API_URL}?endpoint=statistics&hours=8760`)
+      const allTimeResponse = await apiFetch(
+        `${API_URL}?endpoint=statistics&hours=8760`,
+        { signal: controller.signal }
+      )
 
       if (allTimeResponse.ok) {
         const allTimeData = await allTimeResponse.json()
         setAllTimeStats(allTimeData)
       }
     } catch (err) {
+      if (err.name === 'AbortError') return // superseded by a newer range
       console.error('Error fetching statistics:', err)
+      // Clear rather than keep: stale numbers under a fresh label are worse
+      // than an explicit "no data".
+      setStats({})
+      setStatsHours(null)
+      setStatsError(err.message || 'Failed to load statistics')
     } finally {
-      setAnalyticsLoading(false)
+      if (statsAbortRef.current === controller) setAnalyticsLoading(false)
     }
   }, [timeRange])
 
@@ -200,6 +251,16 @@ export default function RedFlagsDashboard() {
       fetchStats()
     }
   }, [activeTab, timeRange, fetchStats])
+
+  // A new filter means a new result set, so the high-water mark from the old one
+  // says nothing about it. Widening a filter reveals rows with ids *above* the
+  // mark that are not new at all - they were simply hidden - and those would
+  // otherwise be announced as "N new logs received". Clearing the mark makes the
+  // first fetch after a filter change establish a fresh baseline silently.
+  useEffect(() => {
+    maxSeenIdRef.current = null
+    setNewLogsCount(0)
+  }, [limit, severity, logType, hours])
 
   // Auto-refresh for logs
   useEffect(() => {
@@ -220,15 +281,22 @@ export default function RedFlagsDashboard() {
     return new Date(timestamp).toLocaleString()
   }
 
-  const getTimeRangeLabel = () => {
-    if (timeRange === 24) return '24 hours'
-    if (timeRange === 168) return '7 days'
-    if (timeRange === 720) return '30 days'
-    if (timeRange === 8760) return '1 year'
-    if (timeRange < 24) return `${timeRange} hours`
-    if (timeRange < 168) return `${Math.round(timeRange / 24)} days`
-    return `${Math.round(timeRange / 720)} months`
+  // Takes the hours explicitly: panels showing fetched numbers pass the hours
+  // those numbers were fetched with (`statsHours`), the selector passes the
+  // currently selected `timeRange`.
+  const getTimeRangeLabel = (h = timeRange) => {
+    if (h === null || h === undefined) return '-'
+    if (h === 24) return '24 hours'
+    if (h === 168) return '7 days'
+    if (h === 720) return '30 days'
+    if (h === 8760) return '1 year'
+    if (h < 24) return `${h} hours`
+    if (h < 168) return `${Math.round(h / 24)} days`
+    return `${Math.round(h / 720)} months`
   }
+
+  // Labels for panels fed by `stats`.
+  const statsRangeLabel = () => getTimeRangeLabel(statsHours)
 
   const exportRawLogsJSON = () => {
     const exportData = rawLogs.map(log => ({
@@ -333,7 +401,7 @@ export default function RedFlagsDashboard() {
               className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500"
             >
               <option value="">All Severities</option>
-              {['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'].map(s => (
+              {['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO', 'UNKNOWN'].map(s => (
                 <option key={s} value={s}>{s}</option>
               ))}
             </select>
@@ -698,8 +766,18 @@ export default function RedFlagsDashboard() {
                 <div className="flex items-center gap-2">
                   <input
                     type="number"
-                    value={timeRange}
-                    onChange={(e) => setTimeRange(Number(e.target.value))}
+                    value={timeRangeInput}
+                    onChange={(e) => {
+                      const raw = e.target.value
+                      setTimeRangeInput(raw)
+                      const n = Number(raw)
+                      // An empty or out-of-range field leaves the last valid
+                      // range in effect instead of sending hours=0, which the
+                      // backend reads as all-time.
+                      if (raw !== '' && Number.isInteger(n) && n >= 1 && n <= 8760) {
+                        setTimeRange(n)
+                      }
+                    }}
                     min="1"
                     max="8760"
                     className="w-24 px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500"
@@ -719,7 +797,7 @@ export default function RedFlagsDashboard() {
                 ].map(({ label, value }) => (
                   <button
                     key={value}
-                    onClick={() => setTimeRange(value)}
+                    onClick={() => { setTimeRange(value); setTimeRangeInput(String(value)) }}
                     className={`px-3 py-1 rounded-lg text-sm transition-colors ${
                       timeRange === value ? 'bg-cyan-500 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                     }`}
@@ -730,6 +808,16 @@ export default function RedFlagsDashboard() {
               </div>
             </div>
           </div>
+
+          {statsError && (
+            <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 flex-shrink-0" />
+              <div>
+                <p className="font-medium">Could not load statistics</p>
+                <p className="text-sm">{statsError}</p>
+              </div>
+            </div>
+          )}
 
           {analyticsLoading ? (
             <div className="text-center py-12 text-gray-500">
@@ -751,7 +839,7 @@ export default function RedFlagsDashboard() {
 
                 <div className="bg-gradient-to-br from-red-500 to-red-600 rounded-xl p-6 text-white">
                   <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-sm font-medium opacity-80 uppercase tracking-wide">Incidents Last {getTimeRangeLabel()}</h3>
+                    <h3 className="text-sm font-medium opacity-80 uppercase tracking-wide">Incidents Last {statsRangeLabel()}</h3>
                     <AlertTriangle className="h-6 w-6 opacity-80" />
                   </div>
                   <p className="text-4xl font-bold">{stats.total_incidents || 0}</p>
@@ -765,7 +853,7 @@ export default function RedFlagsDashboard() {
                   </div>
                   <p className="text-2xl font-bold truncate">{stats.top_source_hosts?.[0]?.host || '-'}</p>
                   <p className="text-xs opacity-70 mt-2">
-                    Count: {stats.top_source_hosts?.[0]?.count || 0} | Last {getTimeRangeLabel()}
+                    Count: {stats.top_source_hosts?.[0]?.count || 0} | Last {statsRangeLabel()}
                   </p>
                 </div>
               </div>
@@ -776,7 +864,7 @@ export default function RedFlagsDashboard() {
                   <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
                     <BarChart3 className="h-5 w-5 text-cyan-500" />
                     Incidents by Severity
-                    <span className="text-sm text-gray-500">(Last {getTimeRangeLabel()})</span>
+                    <span className="text-sm text-gray-500">(Last {statsRangeLabel()})</span>
                   </h3>
                   <div className="h-64">
                     {severityChartData.length > 0 ? (
@@ -803,7 +891,7 @@ export default function RedFlagsDashboard() {
                   <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
                     <PieChart className="h-5 w-5 text-cyan-500" />
                     Incidents by Log Type
-                    <span className="text-sm text-gray-500">(Last {getTimeRangeLabel()})</span>
+                    <span className="text-sm text-gray-500">(Last {statsRangeLabel()})</span>
                   </h3>
                   <div className="h-64">
                     {logTypeChartData.length > 0 ? (
@@ -840,10 +928,12 @@ export default function RedFlagsDashboard() {
                       <TrendingUp className="h-5 w-5 text-cyan-500" />
                       Top Source Hosts
                     </span>
-                    <span className="text-sm text-gray-500">Last {getTimeRangeLabel()}</span>
+                    <span className="text-sm text-gray-500">Last {statsRangeLabel()}</span>
                   </h3>
                   <div className="space-y-3">
-                    {stats.top_source_hosts.slice(0, 10).map((host, index) => (
+                    {/* The backend's query is LIMIT 5 (database.py get_stats),
+                        so this is the whole list, not the first ten of more. */}
+                    {stats.top_source_hosts.slice(0, 5).map((host, index) => (
                       <div key={host.host} className="flex items-center gap-4">
                         <div className="flex-shrink-0 w-8 h-8 rounded-full bg-cyan-100 flex items-center justify-center border border-cyan-300">
                           <span className="text-sm font-bold text-cyan-700">{index + 1}</span>

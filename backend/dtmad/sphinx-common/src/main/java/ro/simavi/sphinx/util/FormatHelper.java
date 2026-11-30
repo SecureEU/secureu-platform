@@ -15,6 +15,14 @@ public class FormatHelper {
 
     public static final String DATE = "MMM d, yyyy HH:mm:ss";
 
+    /**
+     * Wire format of the "created"/"modified" timestamps on the STIX objects AD publishes and
+     * consumes. Producer and consumer MUST share this one pattern: a 12-hour "hh" on either side
+     * parses without error against a 24-hour "HH" on the other and silently shifts every
+     * afternoon alert back by twelve hours.
+     */
+    public static final String STIX_TIMESTAMP = "yyyy-MM-dd HH:mm:ss";
+
     private static SimpleDateFormat sdf = new SimpleDateFormat(FormatHelper.DATE);
 
     public static String humanReadableByteCountSI(long bytes) {

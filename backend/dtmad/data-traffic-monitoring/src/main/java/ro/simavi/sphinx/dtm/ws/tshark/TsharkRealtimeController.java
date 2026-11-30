@@ -178,9 +178,10 @@ public class TsharkRealtimeController {
     @ApiIgnore
     @GetMapping(value = "/stop/{instanceId}")
     public ResponseModel stopInstance(@PathVariable(name = "instanceId") Long instanceId) {
+        InstanceModel instanceModel = requireInstance(instanceId);
+
         toolRemoteService.executeAction(instanceId,"tshark/realtime/stop");
 
-        InstanceModel instanceModel = instanceService.getById(instanceId);
         String rtTopic = "dtm-rt-" + instanceModel.getKey();
         String rtsTopic = "dtm-rts-" + instanceModel.getKey();
 
@@ -199,7 +200,7 @@ public class TsharkRealtimeController {
                                 BindingResult bindingResult, Model model, Principal principal) {
 
 
-        InstanceModel instanceModel = instanceService.getById(instanceId);
+        InstanceModel instanceModel = requireInstance(instanceId);
         String rtTopic = "dtm-rt-" + instanceModel.getKey();
         String rtsTopic = "dtm-rts-" + instanceModel.getKey();
 
@@ -275,6 +276,14 @@ public class TsharkRealtimeController {
     @GetMapping(value = "/process/{instanceId}")
     public ProcessModel getProcessInstance(@PathVariable(name = "instanceId") Long instanceId) {
         return toolRemoteService.getProcess(instanceId, DtmTools.TSHARK.getName());
+    }
+
+    private InstanceModel requireInstance(Long instanceId){
+        InstanceModel instanceModel = instanceService.getById(instanceId);
+        if (instanceModel==null){
+            throw ro.simavi.sphinx.dtm.ws.ResourceNotFoundException.of("instance", instanceId);
+        }
+        return instanceModel;
     }
 
     private ResponseModel getResponseModel(Boolean result){

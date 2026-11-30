@@ -96,3 +96,32 @@ func ValidateName(name string) error {
 
 	return nil
 }
+
+// maxLabelLength matches the varchar(255) the name/code columns declare.
+// SQLite does not enforce the width, so a 4 MB organisation name is accepted
+// by the database and then echoed back on every /api/orgs call.
+const maxLabelLength = 255
+
+// ValidateLabel checks a user-supplied display label - an organisation name,
+// an organisation code, a group name. These end up in log lines, in generated
+// agent packages and in file names, so control characters (NUL in particular)
+// and unbounded lengths are rejected. The character set itself is left open:
+// "Clone Systems Office" and "DEFAULT" are both legitimate.
+func ValidateLabel(field, value string) error {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return fmt.Errorf("%s is required", field)
+	}
+	if len(trimmed) > maxLabelLength {
+		return fmt.Errorf("%s must be at most %d characters", field, maxLabelLength)
+	}
+	for _, r := range trimmed {
+		// Control characters break log lines and C-string handling downstream;
+		// the Cf (format) category covers bidi overrides and zero-width marks,
+		// which let a label render as something other than what is stored.
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return fmt.Errorf("%s contains control characters", field)
+		}
+	}
+	return nil
+}

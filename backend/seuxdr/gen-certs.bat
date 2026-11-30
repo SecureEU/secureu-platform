@@ -39,9 +39,6 @@ REM === Make certs directories if they don't exist ===
 IF NOT EXIST manager\certs (
     mkdir manager\certs
 )
-IF NOT EXIST manager_front\certs (
-    mkdir manager_front\certs
-)
 
 REM === CA Setup ===
 IF NOT EXIST manager\certs\server-ca.key (
@@ -84,25 +81,6 @@ IF NOT EXIST manager\certs\server.crt (
         -extfile localhost.ext
 )
 
-REM === Frontend TLS Cert ===
-IF NOT EXIST manager_front\certs\frontend.key (
-    echo Generating frontend key and CSR...
-    openssl req -newkey rsa:2048 -nodes ^
-        -keyout manager_front\certs\frontend.key ^
-        -out manager_front\certs\frontend.req ^
-        -subj "/C=CY/O=Clone Systems/OU=CS/CN=frontend.local"
-)
-
-IF NOT EXIST manager_front\certs\frontend.crt (
-    echo Signing frontend certificate...
-    openssl x509 -req -in manager_front\certs\frontend.req -days 398 ^
-        -CA manager\certs\server-ca.crt ^
-        -CAkey manager\certs\server-ca.key ^
-        -set_serial 02 ^
-        -out manager_front\certs\frontend.crt ^
-        -extfile localhost.ext
-)
-
 REM === Encryption Key ===
 IF NOT EXIST manager\certs\encryption_key.pem (
     echo Generating encryption key...
@@ -120,7 +98,6 @@ IF NOT EXIST manager/certs/jwt_private.key (
 
 REM === Cleanup ===
 del /Q manager\certs\server.req
-del /Q manager_front\certs\frontend.req
 
 echo Certificate setup completed.
 

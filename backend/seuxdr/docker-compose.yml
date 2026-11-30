@@ -1,4 +1,12 @@
-version: '3.9'
+# Container log rotation. Without this, /var/lib/docker/containers/*/*-json.log
+# grows without bound for every service here (cleanup-logs.sh does not touch
+# Docker's own logs) and is a recurring cause of a full disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 
 services:
   manager:
@@ -34,6 +42,18 @@ services:
       # event by definition and pays the ~10-minute Wazuh install cost.
       - seuxdr-storage:/seuxdr/manager/storage
       - seuxdr-queue:/var/seuxdr/manager/queue
+    # This container runs privileged and carries a full Wazuh stack including
+    # its own OpenSearch indexer, so it is by far the largest consumer here.
+    # The cap is a runaway ceiling, not a reservation: measured steady state is
+    # ~2 GB.
+    #
+    # WARNING: changing anything in this service definition makes
+    # `docker compose up -d` RECREATE seuxdr-manager, and /var/ossec is
+    # deliberately not volumed (see the note above), so the next start pays the
+    # full ~10-minute Wazuh re-install and needs access to packages.wazuh.com.
+    mem_limit: 6g
+    cpus: 4.0
+    logging: *logging
 
 volumes:
   seuxdr-storage:

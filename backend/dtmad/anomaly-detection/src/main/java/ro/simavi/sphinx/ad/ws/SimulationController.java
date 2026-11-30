@@ -12,6 +12,7 @@ import ro.simavi.sphinx.ad.services.SimulationService;
 import springfox.documentation.annotations.ApiIgnore;
 
 import java.util.Date;
+import java.util.regex.Pattern;
 import java.util.List;
 
 @RestController
@@ -32,9 +33,15 @@ public class SimulationController {
         return simulationService.getAlgorithmSimulationList();
     }
 
+    /** Simulation inputs are plain file names inside ad.adml.simulation.path - nothing else. */
+    private static final Pattern SIMULATION_FILE = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
+
     @ApiIgnore
     @GetMapping(value = "/execute/{file}")
     public ResponseModel execute(@PathVariable(name = "file") String file){
+        if (file==null || !SIMULATION_FILE.matcher(file).matches() || file.contains("..")){
+            throw new IllegalArgumentException("file must be a simple simulation name");
+        }
         long startTime = new Date().getTime();
         logger.info("============= SIMULATION: [start] ==============");
         logger.info("============= SIMULATION: [file]="+file+" ==============");
@@ -52,7 +59,10 @@ public class SimulationController {
             e.printStackTrace();
             logger.error("============= SIMULATION: [totalTime]=" + totalTime + " / [file]= " + file );
             logger.error("============= SIMULATION: [end] ==============");
-            return getResponseModel(false, "ERROR for " + file + " /  (" + totalTime + "ms)");
+            // Without the cause the UI only ever saw "ERROR for <file>": the service now throws
+            // "HBase is not reachable" / "could not load <file>", and that is what has to reach it.
+            String cause = e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();
+            return getResponseModel(false, "ERROR for " + file + ": " + cause + " (" + totalTime + "ms)");
         }
     }
 

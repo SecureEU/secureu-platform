@@ -1,9 +1,12 @@
 import { formatTimestamp } from '@/utils/format'
 
+// Keys must match SeverityChart's LABELS (1 Critical .. 4 Low); severity 4 was
+// unmapped here and so rendered grey, as if its severity were unknown.
 const severityColors = {
   1: 'bg-red-500',
   2: 'bg-yellow-500',
   3: 'bg-blue-500',
+  4: 'bg-slate-400',
 }
 
 export default function RecentAlerts({ alerts }) {

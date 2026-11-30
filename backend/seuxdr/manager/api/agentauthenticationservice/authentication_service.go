@@ -1,3 +1,5 @@
+//go:generate mockgen -destination=../../mocks/mock_agentauthenticationservice.go -package=mocks -source=$GOFILE
+
 package agentauthenticationservice
 
 import (
@@ -14,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
@@ -75,42 +78,65 @@ func (authSvc *authenticationService) CheckCredentials(groupID int64, licenseKey
 		err error
 	)
 
-	// Find Organisation for api key
+	// Find Organisation for api key.
+	// The credentials are deliberately not logged: this runs on every log
+	// message an agent sends, and server.log is world-readable inside the
+	// container, so echoing the api/license key here copies the whole tenant's
+	// enrolment secret into the log on every failure.
 	org, err := authSvc.orgRepo.Get(scopes.ByApiKey(apiKey))
 	if err != nil || org == nil {
-		authSvc.logger.LogWithContext(logrus.WarnLevel, "Invalid Api key for org", logrus.Fields{"group_id": groupID, "license_key": licenseKey, "api_key": apiKey, "agent_uuid": agentUUID})
-		return err
+		authSvc.logger.LogWithContext(logrus.WarnLevel, "Invalid Api key for org", logrus.Fields{"group_id": groupID, "agent_uuid": agentUUID})
+		// `return err` was a silent accept when the repository handed back a
+		// nil record with a nil error.
+		if err != nil {
+			return err
+		}
+		return errors.New("invalid api key")
 	}
 
 	// Find group for license key for that organisation
 	group, err := authSvc.groupRepo.Get(scopes.ByLicenseKey(licenseKey))
 	if err != nil || group == nil {
-		authSvc.logger.LogWithContext(logrus.WarnLevel, "Invalid License key for group", logrus.Fields{"group_id": groupID, "license_key": licenseKey, "api_key": apiKey, "agent_uuid": agentUUID})
-		return err
+		authSvc.logger.LogWithContext(logrus.WarnLevel, "Invalid License key for group", logrus.Fields{"group_id": groupID, "agent_uuid": agentUUID})
+		if err != nil {
+			return err
+		}
+		return errors.New("invalid license key")
 	}
 	// Verify group org id matches org id
 	if group.OrgID != org.ID {
-		authSvc.logger.LogWithContext(logrus.WarnLevel, "Organisation id of group provided does not match organisation found using api key", logrus.Fields{"group_id": groupID, "license_key": licenseKey, "api_key": apiKey, "agent_uuid": agentUUID})
+		authSvc.logger.LogWithContext(logrus.WarnLevel, "Organisation id of group provided does not match organisation found using api key", logrus.Fields{"group_id": groupID, "agent_uuid": agentUUID})
 
 		return errors.Errorf("Group Org ID Mismatch: Org id - %d, Group org id - %d", org.ID, group.OrgID)
 	}
 	// Verify group id matches provided group id
 	if groupID != group.ID {
-		authSvc.logger.LogWithContext(logrus.WarnLevel, fmt.Sprintf("Group ID Mismatch: Received id - %d, Actual id - %d", groupID, group.ID), logrus.Fields{"group_id": groupID, "license_key": licenseKey, "api_key": apiKey, "agent_uuid": agentUUID})
+		authSvc.logger.LogWithContext(logrus.WarnLevel, fmt.Sprintf("Group ID Mismatch: Received id - %d, Actual id - %d", groupID, group.ID), logrus.Fields{"group_id": groupID, "agent_uuid": agentUUID})
 
 		return errors.Errorf("Group ID Mismatch: Received id - %d, Actual id - %d", groupID, group.ID)
 	}
 	// Find agent for provided agent uuid
 	agent, err := authSvc.agentRepo.Get(scopes.ByAgentUUID(agentUUID))
 	if err != nil {
-		authSvc.logger.LogWithContext(logrus.WarnLevel, "Failed to find agent for uuid", logrus.Fields{"group_id": groupID, "license_key": licenseKey, "api_key": apiKey, "agent_uuid": agentUUID})
+		authSvc.logger.LogWithContext(logrus.WarnLevel, "Failed to find agent for uuid", logrus.Fields{"group_id": groupID, "agent_uuid": agentUUID})
 
 		return err
+	}
+	if agent == nil {
+		return errors.New("unknown agent")
+	}
+
+	// group_id is a nullable column, so an agent row can legitimately have no
+	// group; dereferencing it unconditionally panicked inside the websocket
+	// read loop and killed the agent's connection.
+	if agent.GroupID == nil {
+		authSvc.logger.LogWithContext(logrus.WarnLevel, "Agent has no group assigned", logrus.Fields{"group_id": groupID, "agent_uuid": agentUUID})
+		return errors.New("agent is not assigned to a group")
 	}
 
 	// Verify agent group id matches group id found using license key
 	if *agent.GroupID != group.ID {
-		authSvc.logger.LogWithContext(logrus.WarnLevel, fmt.Sprintf("Agent and License key mismatch : agent group id- %d, group - %d", *agent.GroupID, group.ID), logrus.Fields{"group_id": groupID, "license_key": licenseKey, "api_key": apiKey, "agent_uuid": agentUUID})
+		authSvc.logger.LogWithContext(logrus.WarnLevel, fmt.Sprintf("Agent and License key mismatch : agent group id- %d, group - %d", *agent.GroupID, group.ID), logrus.Fields{"group_id": groupID, "agent_uuid": agentUUID})
 		return errors.Errorf("Agent and License key mismatch : agent - %d, group - %d", *agent.GroupID, group.ID)
 	}
 
@@ -120,7 +146,7 @@ func (authSvc *authenticationService) CheckCredentials(groupID int64, licenseKey
 
 	authSvc.logger.LogWithContext(logrus.InfoLevel, "Successfully validated agent credentials", logrus.Fields{"group_id": groupID, "agent_uuid": agentUUID})
 
-	return err
+	return nil
 }
 
 func (authSvc *authenticationService) fetchEncryptionKey(id int64) ([]byte, error) {
@@ -263,24 +289,27 @@ func (authSvc *authenticationService) GetDecryptedData(id int, decryptedPayload 
 func (authSvc *authenticationService) GetAuthHeaderId(authHeader string) (int, error) {
 
 	var id int
-	var err error
 
-	// Check if the Authorization header is present
+	// An absent or too-short header used to return (0, nil): the caller then
+	// treated agent id 0 as authenticated and only failed later, by accident,
+	// when no agent row with id 0 was found.
 	if authHeader == "" {
-		return id, err
+		return 0, errors.New("missing Authorization header")
 	}
 
-	// ID is directly in the Authorization header (e.g., "ID <some_id>")
-	if len(authHeader) <= len("ID ") {
-		return id, err
+	if !strings.HasPrefix(authHeader, "ID ") {
+		return 0, errors.New("Authorization header must be of the form \"ID <agent id>\"")
 	}
 
 	// Extract the ID from the Authorization header
-	idString := authHeader[len("ID "):]
+	idString := strings.TrimSpace(authHeader[len("ID "):])
 
-	id, err = strconv.Atoi(idString)
+	id, err := strconv.Atoi(idString)
 	if err != nil {
-		return id, err
+		return 0, errors.New("Authorization header does not carry a numeric agent id")
+	}
+	if id <= 0 {
+		return 0, errors.New("Authorization header carries an out-of-range agent id")
 	}
 	return id, nil
 }

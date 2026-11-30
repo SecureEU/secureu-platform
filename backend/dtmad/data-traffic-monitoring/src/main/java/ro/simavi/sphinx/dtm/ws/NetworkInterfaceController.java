@@ -83,6 +83,9 @@ public class NetworkInterfaceController {
         }
 
         InstanceModel instanceModel = instanceService.getByKey(instanceKey);
+        if (instanceModel==null){
+            throw ResourceNotFoundException.of("instance", instanceKey);
+        }
 
         processService.delete(instanceModel.getId(),  dtmTools.getProcessType(), idInterfaceName);
 

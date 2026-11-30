@@ -52,11 +52,20 @@ export default function ADConfigTab() {
   }
 
   const handleRunSimulation = async (filename) => {
+    // SimulationServiceImpl truncates adml_sflows and adml_histograms before every run, so this
+    // discards all collected flow/histogram data - it used to happen with no warning at all.
+    if (!confirm(`Run simulation "${filename}"?\n\nThis TRUNCATES the adml_sflows and adml_histograms HBase tables first: every flow and histogram collected so far is discarded.`)) return
     setSimRunning(filename)
     setSimResult(null)
     try {
       const result = await executeADSimulation(filename)
-      setSimResult({ file: filename, data: result })
+      // The endpoint answers 200 with ResponseModel { success, message }: a failed run is a 200
+      // with success:false, which used to render in the green "finished" box.
+      if (result && result.success === false) {
+        setSimResult({ file: filename, error: result.message || 'Simulation failed' })
+      } else {
+        setSimResult({ file: filename, data: result })
+      }
     } catch (err) {
       setSimResult({ file: filename, error: err.message })
     } finally {

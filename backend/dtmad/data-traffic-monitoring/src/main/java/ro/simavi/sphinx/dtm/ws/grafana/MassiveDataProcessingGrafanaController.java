@@ -42,6 +42,9 @@ public class MassiveDataProcessingGrafanaController {
 
         List<Object[]> rows = new ArrayList<>();
 
+        if (grafanaQuery==null || grafanaQuery.getTargets()==null || grafanaQuery.getTargets().isEmpty()){
+            throw new IllegalArgumentException("targets must contain at least one entry");
+        }
         String target = grafanaQuery.getTargets().get(0).getTarget();
         /* todo ??!???
         List<? extends AnomalyDetectionAlert> mdpAlerts = anomalyDetectionService.getAnomalyDetectionAlert(AnomalyDetectionType.MASSIVE_DATA_PROCESSING);

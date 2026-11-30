@@ -137,7 +137,8 @@ public class DTMApplication implements CommandLineRunner {
 			// Windows: never use Unix path for tshark (overrides stale/docker props)
 			if (isWindows && DtmTools.TSHARK.getName().equals(toolName) && path != null && path.startsWith("/")) {
 				path = "C:/tools/Wireshark";
-				exe = (exe != null && !exe.isEmpty() && !exe.startsWith("/")) ? exe : "tshark.exe";
+				// the Linux default is plain "tshark"; on Windows the binary needs its extension
+				exe = (exe != null && exe.toLowerCase().endsWith(".exe")) ? exe : "tshark.exe";
 			}
 			toolModel.setPath(path);
 			toolModel.setExe(exe);
@@ -209,7 +210,7 @@ public class DTMApplication implements CommandLineRunner {
 			ToolModel tsharkModel = dtmConfigProps.getToolModelHashMap().get(DtmTools.TSHARK.getName());
 			if (tsharkModel != null && tsharkModel.getPath() != null && tsharkModel.getPath().startsWith("/")) {
 				tsharkModel.setPath("C:/tools/Wireshark");
-				tsharkModel.setExe(tsharkModel.getExe() != null && !tsharkModel.getExe().isEmpty() && !tsharkModel.getExe().startsWith("/") ? tsharkModel.getExe() : "tshark.exe");
+				tsharkModel.setExe(tsharkModel.getExe() != null && tsharkModel.getExe().toLowerCase().endsWith(".exe") ? tsharkModel.getExe() : "tshark.exe");
 			}
 		}
 

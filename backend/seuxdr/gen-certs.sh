@@ -2,7 +2,6 @@
 
 # Make certs directories if they don't exist
 mkdir -p manager/certs
-mkdir -p manager_front/certs
 
 # === CA Setup ===
 if [ ! -f manager/certs/server-ca.key ]; then
@@ -43,25 +42,6 @@ if [ ! -f manager/certs/server.crt ]; then
         -extfile localhost.ext
 fi
 
-# === Frontend TLS Cert ===
-if [ ! -f manager_front/certs/frontend.key ]; then
-    echo "Generating frontend key and CSR..."
-    openssl req -newkey rsa:2048 -nodes \
-        -keyout manager_front/certs/frontend.key \
-        -out manager_front/certs/frontend.req \
-        -subj "/C=CY/O=Clone Systems/OU=CS/CN=frontend.local"
-fi
-
-if [ ! -f manager_front/certs/frontend.crt ]; then
-    echo "Signing frontend certificate..."
-    openssl x509 -req -in manager_front/certs/frontend.req -days 398 \
-        -CA manager/certs/server-ca.crt \
-        -CAkey manager/certs/server-ca.key \
-        -set_serial 02 \
-        -out manager_front/certs/frontend.crt \
-        -extfile localhost.ext
-fi
-
 # === Encryption Key ===
 if [ ! -f manager/certs/encryption_key.pem ]; then
     echo "Generating encryption key..."
@@ -82,6 +62,5 @@ fi
 
 # === Cleanup ===
 rm -f manager/certs/server.req
-rm -f manager_front/certs/frontend.req
 
 echo "Certificate setup completed."

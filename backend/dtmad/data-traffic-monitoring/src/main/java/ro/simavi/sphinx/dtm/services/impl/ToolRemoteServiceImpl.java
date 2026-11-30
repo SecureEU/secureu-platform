@@ -10,6 +10,9 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import ro.simavi.sphinx.dtm.entities.DtmCmdEntity;
 import ro.simavi.sphinx.dtm.jpa.repositories.DtmCmdRepository;
 import ro.simavi.sphinx.dtm.model.*;
@@ -17,6 +20,7 @@ import ro.simavi.sphinx.dtm.services.InstanceService;
 import ro.simavi.sphinx.dtm.services.MessagingSystemService;
 import ro.simavi.sphinx.dtm.services.ToolRemoteService;
 import ro.simavi.sphinx.dtm.util.NetworkHelper;
+import ro.simavi.sphinx.dtm.ws.ResourceNotFoundException;
 import ro.simavi.sphinx.model.event.DtmCmdEventModel;
 
 import java.util.*;
@@ -46,10 +50,24 @@ public class ToolRemoteServiceImpl implements ToolRemoteService {
     }
 
     private String getUrl(InstanceModel instanceModel, String method){
+        if (instanceModel==null){
+            throw new ResourceNotFoundException("instance not found");
+        }
+        if (!isReachable(instanceModel)){
+            throw new ResourceNotFoundException("instance " + instanceModel.getId() + " has no url configured");
+        }
         String baseUrl = instanceModel.getUrl();
         String contextPath  = environment.getProperty("server.servlet.context-path");
         String url = baseUrl + contextPath + "/" + method;
         return url;
+    }
+
+    private InstanceModel requireInstance(Long instanceId){
+        InstanceModel instanceModel = instanceService.getById(instanceId);
+        if (instanceModel==null){
+            throw ResourceNotFoundException.of("instance", instanceId);
+        }
+        return instanceModel;
     }
 
     private DtmCmdEntity getDtmCmdEntity(String url, String method, String instanceKey){
@@ -91,7 +109,42 @@ public class ToolRemoteServiceImpl implements ToolRemoteService {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
+        forwardAuthorization(headers);
         return headers;
+    }
+
+    /**
+     * Every call in this class is DTM talking to a DTM - including to itself, because the seeded
+     * "local" instance has url http://localhost:8087 (DefaultInstanceInitializer). Now that the
+     * remote end enforces AUTH-CONTRACT.md, these calls need the caller's own bearer token or
+     * they come back 401 and the fan-out silently degrades: /instance/all would report every
+     * instance as down and the per-instance process lists would come back empty.
+     *
+     * The caller's token is forwarded rather than a service token being minted, so a remote DTM
+     * applies exactly the same role check to the user who asked. Every caller here is on a
+     * request thread (all entry points are controllers); off the request thread there is nothing
+     * to forward and the call is left unauthenticated, which fails loudly at the far end rather
+     * than quietly succeeding.
+     *
+     * KNOWN COST, flagged rather than decided unilaterally: the target is whatever url the
+     * dtm_instance row holds, and this RestTemplate still runs with TLS validation disabled
+     * (dtm.restTemplate.disableSSLValidation in application.properties). A row pointing at an
+     * attacker's host therefore receives the caller's bearer token. Writing such a row now needs
+     * admin (/instance/save is admin-only), but rows written while that route was unauthenticated
+     * persist, so dtm_instance.url has to be audited on existing installs. The alternative -
+     * forwarding only to loopback targets - closes this but silently breaks a genuine multi-node
+     * fan-out, so it is a deployment decision, not one to make here.
+     */
+    private void forwardAuthorization(HttpHeaders headers) {
+        RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
+        if (!(attributes instanceof ServletRequestAttributes)) {
+            logger.warn("no request context: inter-instance call will be made without credentials");
+            return;
+        }
+        String authorization = ((ServletRequestAttributes) attributes).getRequest().getHeader(HttpHeaders.AUTHORIZATION);
+        if (authorization != null && !authorization.trim().isEmpty()) {
+            headers.set(HttpHeaders.AUTHORIZATION, authorization);
+        }
     }
 
     @Override
@@ -171,7 +224,7 @@ public class ToolRemoteServiceImpl implements ToolRemoteService {
 
     @Override
     public void executeAction(Long instanceId, String method){
-        InstanceModel instanceModel = instanceService.getById(instanceId);
+        InstanceModel instanceModel = requireInstance(instanceId);
         String url = getUrl(instanceModel, method);
 
         HttpEntity <String> entity = new HttpEntity<>(getHeaders());
@@ -199,18 +252,39 @@ public class ToolRemoteServiceImpl implements ToolRemoteService {
 
     @Override
     public Boolean isInstanceUp(InstanceModel instanceModel) {
+        // a reachability probe must answer false for a half-configured instance, not fail the
+        // whole /instance/all listing
+        if (!isReachable(instanceModel)){
+            return Boolean.FALSE;
+        }
         String url = getUrl(instanceModel, "/instance/up");
         return execute(url, instanceModel);
     }
 
+    /**
+     * True when the instance can be called at all. The cache/probe fan-outs below run over
+     * every stored instance, so one row without a url must not fail the whole request.
+     */
+    @Override
+    public boolean isReachable(InstanceModel instanceModel) {
+        return instanceModel!=null && instanceModel.getUrl()!=null
+                && !instanceModel.getUrl().trim().isEmpty();
+    }
+
     @Override
     public Boolean clearConfigCache(InstanceModel instanceModel) {
+        if (!isReachable(instanceModel)){
+            return Boolean.FALSE;
+        }
         String url = getUrl(instanceModel, "/instance/clearConfigCache");
         return execute(url, instanceModel);
     }
 
     @Override
     public Boolean clearCache(InstanceModel instanceModel, String controler) {
+        if (!isReachable(instanceModel)){
+            return Boolean.FALSE;
+        }
         String url = getUrl(instanceModel, "/"+controler+"/clearCache");
         return execute(url, instanceModel);
     }
@@ -263,14 +337,14 @@ public class ToolRemoteServiceImpl implements ToolRemoteService {
 
     @Override
     public ResponseModel startRealtimeProcess(Long instanceId, ProcessModel processModel, String tool) {
-        InstanceModel instanceModel = instanceService.getById(instanceId);
+        InstanceModel instanceModel = requireInstance(instanceId);
         String url = getUrl(instanceModel, "/tshark/realtime/start");
         return executeAction(instanceModel, processModel, url);
     }
 
     @Override
     public ProcessModel getProcess(Long instanceId, String name) {
-        InstanceModel instanceModel = instanceService.getById(instanceId);
+        InstanceModel instanceModel = requireInstance(instanceId);
         String url = getUrl(instanceModel, "/tshark/realtime/process");
 
         HttpEntity<String> entity = new HttpEntity<>(getHeaders());

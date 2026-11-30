@@ -104,7 +104,7 @@ public class TsharkController extends ToolController {
 
     @ApiIgnore
     @PostMapping("/process/update")
-    private ResponseModel updateProcess(@RequestBody ProcessModel processModel, BindingResult bindingResult, Model model, Principal principal) {
+    private ResponseModel updateProcess(@RequestBody @Valid ProcessModel processModel, BindingResult bindingResult, Model model, Principal principal) {
 
         if (bindingResult.hasErrors()) {
             return getResponseModel(Boolean.FALSE);
@@ -126,6 +126,9 @@ public class TsharkController extends ToolController {
                     e.printStackTrace();
                 }
             }
+        }
+        if (StringUtils.isEmpty(processModel.getInstanceKey())){
+            processModel.setInstanceKey(dtmConfigProps.getInstanceKey());
         }
         getProcessService().save(processModel);
 

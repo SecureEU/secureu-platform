@@ -34,6 +34,10 @@ public class DtmConfigServiceImpl implements DtmConfigService {
 
     @Override
     public void save(ConfigModel configModel) {
+        if (configModel==null || configModel.getId()==null || configModel.getCode()==null
+                || configModel.getCode().trim().isEmpty()){
+            throw new IllegalArgumentException("config id and code are required");
+        }
         Optional<DtmConfigEntity> configEntityOptional = configRepository.findById(configModel.getId());
         if (configEntityOptional.isPresent()){
             DtmConfigEntity configEntity = configEntityOptional.get();
@@ -41,7 +45,11 @@ public class DtmConfigServiceImpl implements DtmConfigService {
             configRepository.save(configEntity);
 
             // update cache
-            this.configModelMapCached.get(configModel.getCode()).setValue(configModel.getValue());
+            ConfigModel cached = this.configModelMapCached==null
+                    ? null : this.configModelMapCached.get(configModel.getCode());
+            if (cached!=null) {
+                cached.setValue(configModel.getValue());
+            }
 
             // reset cache for all instances;
             clearCacheForAllInstances();

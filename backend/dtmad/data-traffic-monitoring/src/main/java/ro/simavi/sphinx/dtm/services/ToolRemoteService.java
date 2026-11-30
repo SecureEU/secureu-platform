@@ -19,6 +19,9 @@ public interface ToolRemoteService {
 
     Boolean isInstanceUp(InstanceModel instanceModel);
 
+    /** True when the instance has somewhere to be called at - see the fan-out helpers. */
+    boolean isReachable(InstanceModel instanceModel);
+
     Boolean clearConfigCache(InstanceModel instanceModel);
 
     Boolean clearCache(InstanceModel instanceModel, String controler);

@@ -1,3 +1,5 @@
+//go:generate mockgen -destination=../mocks/mock_mtls.go -package=mocks -source=$GOFILE
+
 package mtls
 
 import (

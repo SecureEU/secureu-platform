@@ -10,6 +10,7 @@ import ro.simavi.sphinx.ad.jpa.repositories.AdAlertRepository;
 import ro.simavi.sphinx.ad.services.AdAlertService;
 import ro.simavi.sphinx.model.event.alertStix.StixModelAlert;
 import ro.simavi.sphinx.ad.entities.AlertEntity;
+import ro.simavi.sphinx.util.FormatHelper;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -31,8 +32,36 @@ public class AdAlertServiceImpl implements AdAlertService {
 
     @Override
     public void collect(StixModelAlert stixModelAlert) {
+        if (!isWellFormed(stixModelAlert)) {
+            throw new IllegalArgumentException("alert does not carry the three STIX objects AD expects");
+        }
         this.persist(stixModelAlert);
 
+    }
+
+    /**
+     * toAlert() indexes objects 0..2 and walks details/algorithm without any checks, so a
+     * truncated or foreign message used to surface as a NullPointerException inside the Kafka
+     * listener. Everything it dereferences unconditionally is verified here first.
+     */
+    private boolean isWellFormed(StixModelAlert stixModelAlert) {
+        if (stixModelAlert==null || stixModelAlert.getObjects()==null
+                || stixModelAlert.getObjects().size() < 3) {
+            return false;
+        }
+        if (stixModelAlert.getObjects().get(0)==null
+                || stixModelAlert.getObjects().get(0).getCreated()==null
+                || stixModelAlert.getObjects().get(1)==null
+                || stixModelAlert.getObjects().get(2)==null) {
+            return false;
+        }
+        Object details = stixModelAlert.getObjects().get(1).getDetails();
+        if (details==null) {
+            return false;
+        }
+        return stixModelAlert.getObjects().get(1).getDetails().getProtocolFlowModel()!=null
+                && stixModelAlert.getObjects().get(1).getDetails().getAlgorithm()!=null
+                && stixModelAlert.getObjects().get(1).getDetails().getAlgorithm().getType()!=null;
     }
 
     private void persist(StixModelAlert stixModelAlert){
@@ -43,7 +72,7 @@ public class AdAlertServiceImpl implements AdAlertService {
 
         AlertEntity alertEntity = new AlertEntity();
         String time = stixModelAlert.getObjects().get(0).getCreated();
-        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withLocale(Locale.ENGLISH);
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern(FormatHelper.STIX_TIMESTAMP).withLocale(Locale.ENGLISH);
         LocalDateTime dateTime = LocalDateTime.parse(time, formatter);
 
         alertEntity.setTimestamp(dateTime);

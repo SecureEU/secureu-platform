@@ -30,7 +30,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 @Component
@@ -54,9 +53,6 @@ public class ToolProcessManager implements DisposableBean {
 
     /** One Logstash process per pipeline (Suricata and Nfstream); key = source tool name (suricata, nfstream). */
     private final Map<String, Process> logstashProcessBySource = new HashMap<>();
-
-    /** Throttle repeated Logstash stdout lines per source to avoid log flood (e.g. "error:... null" loop). */
-    private final Map<String, LogstashLineState> logstashLineState = new ConcurrentHashMap<>();
 
     private Process tsharkWithPcapProcess = null;
 
@@ -510,51 +506,6 @@ public class ToolProcessManager implements DisposableBean {
         t.start();
     }
 
-    /** Logstash "error:<timestamp> null" lines – match and suppress; never log the line content to avoid flood. */
-    private static final java.util.regex.Pattern LOGSTASH_ERROR_NULL_PATTERN =
-            java.util.regex.Pattern.compile("^error:.+\\s+null\\s*$");
-
-    /** Log a Logstash stdout line, throttling repeated identical or same-pattern lines to avoid log flood. */
-    private void logLogstashLineThrottled(String sourceKey, String line) {
-        if (LOGSTASH_ERROR_NULL_PATTERN.matcher(line).matches()) {
-            LogstashLineState state = logstashLineState.computeIfAbsent(sourceKey, k -> new LogstashLineState());
-            synchronized (state) {
-                if ("error:...null".equals(state.lastLine)) {
-                    state.repeatCount++;
-                    if (state.repeatCount % 500 == 0) {
-                        logger.debug("[logstash]: 'error:... null' repeated {} times from {} (suppressed)", state.repeatCount, sourceKey);
-                    }
-                    return;
-                }
-                state.lastLine = "error:...null";
-                state.repeatCount = 1;
-                logger.warn("[logstash]: {} is emitting 'error:... null' lines (content suppressed). Check Logstash config.", sourceKey);
-            }
-            return;
-        }
-        String keyForRepeat = line;
-        LogstashLineState state = logstashLineState.computeIfAbsent(sourceKey, k -> new LogstashLineState());
-        synchronized (state) {
-            if (keyForRepeat.equals(state.lastLine)) {
-                state.repeatCount++;
-                if (state.repeatCount <= 2) {
-                    logger.info("[logstash]:{}", line);
-                } else if (state.repeatCount == 3) {
-                    logger.info("[logstash]: (repeating, further duplicates throttled)");
-                } else if (state.repeatCount % 100 == 0) {
-                    logger.info("[logstash]: (same line repeated {} times)", state.repeatCount);
-                }
-                return;
-            }
-            if (state.repeatCount > 2 && state.lastLine != null && !"error:...null".equals(state.lastLine)) {
-                logger.info("[logstash]: (previous line repeated {} times)", state.repeatCount);
-            }
-            state.lastLine = keyForRepeat;
-            state.repeatCount = 1;
-            logger.info("[logstash]:{}", line);
-        }
-    }
-
     private  List<String>  getCommandAndArgs(DtmTools dtmTools, DtmTools sourceDtmTools) {
         OperatingSystem operatingSystem  = OperatingSystemHelper.getOperatingSystem();
 
@@ -702,11 +653,6 @@ public class ToolProcessManager implements DisposableBean {
         //logger.info("pcap="+fullMessage);
         this.toolCollectorService.collector(fullMessage,true);
 
-    }
-
-    private static class LogstashLineState {
-        String lastLine;
-        int repeatCount;
     }
 
 }

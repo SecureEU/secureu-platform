@@ -1,8 +1,26 @@
-from nfstream import NFStreamer, NFPlugin
-from psutil import net_if_addrs, cpu_count
-import dpkt
+import os
 import re
 import sys
+
+# nfstream, dpkt and psutil are optional: they need libpcap headers and a compiler, so a host that
+# only runs Suricata/tshark will not have them. Unguarded, these imports threw a multi-line
+# ImportError traceback at EVERY DTM start, which PythonHelper concatenated into one unreadable
+# ERROR line in dtm.log and then reported exit code 1.
+#
+# Fail with a single actionable line and exit 0 instead. The consequence is stated, not swallowed:
+# with no CSV the ad-nfstream topic stays empty and AD's kmeans/nfstream algorithms stay idle.
+try:
+    from nfstream import NFStreamer, NFPlugin
+    from psutil import net_if_addrs, cpu_count
+    import dpkt
+except ImportError as exc:
+    print(
+        "nfstream unavailable (%s): no flow CSV will be produced, so the ad-nfstream topic stays "
+        "empty and AD's kmeans/nfstream algorithms stay idle. "
+        "Install with: pip3 install nfstream dpkt psutil" % exc,
+        file=sys.stderr,
+    )
+    raise SystemExit(0)
 
 class FeaturesKmeans(NFPlugin):
     def on_init(self, packet, flow):
@@ -123,6 +141,10 @@ class FeaturesKmeans(NFPlugin):
             except (dpkt.NeedData, dpkt.UnpackError):
                 return
 
+# How many leading packets the SPLT (sequence of packet lengths and times) analysis records.
+# Each one widens splt_direction/splt_ps/splt_piat_ms, which CommonFlowBuilder parses as lists.
+SPLT_PACKETS = 10
+
 # Fallback Windows NPF device when source is "all" and tshark -D discovery fails (replace with your \Device\NPF_{GUID})
 PREFERRED_WINDOWS_NPF_DEVICE = r"\Device\NPF_{4C1D2556-A6D8-4E61-BFF0-BE4A381C5456}"
 
@@ -178,19 +200,49 @@ def collect(sourceNf,csvNf):
     if resolved != (sourceNf or "").strip():
         print("Resolved source 'all' -> '%s'" % resolved)
     plugin = FeaturesKmeans()
-    # NFStreamer API varies: plugins= vs udps=; n_dissections/splt_analysis/statistical_analysis not in all versions
+
+    # statistical_analysis and splt_analysis are REQUIRED here, not optional extras.
+    # Without them nfstream writes 45 columns and none of the packet-size, inter-arrival-time,
+    # TCP-flag-count or SPLT features, while AD's NFstreamModel maps exactly those
+    # (bidirectional_mean_ps, bidirectional_mean_piat_ms, splt_direction, splt_ps, splt_piat_ms).
+    # The logstashNf.conf csv filter assigns columns BY POSITION, so the short header also shifted
+    # every later field onto the wrong name. Both analyses on, and the column list in that conf,
+    # are one contract: change either and the other has to follow.
+    #
+    # The keyword for the plugin list changed across nfstream majors (plugins= -> udps=), so each
+    # shape is tried in turn.
     streamer = None
-    for try_plugins, try_udps in [(True, False), (False, True)]:
+    for kwargs in (
+        {"udps": plugin, "statistical_analysis": True, "splt_analysis": SPLT_PACKETS},
+        {"plugins": [plugin], "statistical_analysis": True, "splt_analysis": SPLT_PACKETS},
+    ):
         try:
-            if try_plugins:
-                streamer = NFStreamer(source=resolved, plugins=[plugin])
-            else:
-                streamer = NFStreamer(source=resolved, udps=plugin)
+            streamer = NFStreamer(source=resolved, **kwargs)
             break
         except TypeError:
             continue
     if streamer is None:
+        # Degrading silently here is what made this hard to see, so say it plainly.
+        print("WARNING: this nfstream does not accept statistical_analysis/splt_analysis; the CSV "
+              "will be missing the columns AD reads and ad-nfstream rows will not line up with "
+              "logstashNf.conf", file=sys.stderr)
+        for kwargs in ({"udps": plugin}, {"plugins": [plugin]}):
+            try:
+                streamer = NFStreamer(source=resolved, **kwargs)
+                break
+            except TypeError:
+                continue
+    if streamer is None:
         streamer = NFStreamer(source=resolved)
+
+    # nfstream will not create the directory, and the Logstash pipeline that carries these rows
+    # to ad-nfstream tails this same directory, so a missing one means silent inactivity.
+    csv_dir = os.path.dirname(os.path.abspath(csvNf))
+    try:
+        os.makedirs(csv_dir, exist_ok=True)
+    except OSError as exc:
+        print("cannot create %s (%s): ad-nfstream will stay empty" % (csv_dir, exc), file=sys.stderr)
+        return 0
 
     total_flows_count = streamer.to_csv(path=csvNf, columns_to_anonymize=[], flows_per_file=0)
     print("Floww" + str(total_flows_count))

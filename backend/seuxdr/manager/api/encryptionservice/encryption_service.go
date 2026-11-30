@@ -1,4 +1,4 @@
-//go:generate: mockgen -destination=manager/mocks/mock_encryptionservice.go -package=mocks -source=manager/api/encryptionservice/encryptionservice.go
+//go:generate mockgen -destination=../../mocks/mock_encryptionservice.go -package=mocks -source=$GOFILE
 
 package encryptionservice
 

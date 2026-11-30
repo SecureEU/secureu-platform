@@ -1,0 +1,5 @@
+# Test-only dependencies. Not installed in the image; see tests/conftest.py for
+# how to run the suite:
+#     cd backend/sqs && python3 -m pytest tests/
+-r requirements.txt
+pytest>=8.0

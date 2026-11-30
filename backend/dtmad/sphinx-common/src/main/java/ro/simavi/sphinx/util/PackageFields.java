@@ -1,5 +1,15 @@
 package ro.simavi.sphinx.util;
 
+/**
+ * Layout of one dtm-package record: the tshark "-T fields" columns of {@link #TSHARK_FIELDS}
+ * followed by the {@link #TRAILER_FIELDS} every producer appends - TsharkProcessImpl,
+ * TsharkOneProcessImpl, ToolProcessManager (pcap replay) and monitoring/tshark/capture.sh.
+ *
+ * The constants below are offsets into that one layout, so a producer that emits fewer columns
+ * than {@link #FIELD_COUNT} makes consumers read past the end of the split array. Producer and
+ * consumer therefore have to agree on FIELD_COUNT, and the static block fails loudly at class load
+ * if the index constants and the name arrays are ever edited out of step.
+ */
 public class PackageFields {
 
     public static final int FRAME_NUMBER = 0;
@@ -51,7 +61,11 @@ public class PackageFields {
 
     public static final int PCAP_FILE=35;
 
-    public final static String[] fields = new String[]{
+    /**
+     * The tshark columns, in emission order. Mirrored by dtm.tool.tshark.fields in
+     * application.properties and by the -e list in monitoring/tshark/capture.sh.
+     */
+    public final static String[] TSHARK_FIELDS = new String[]{
             "frame.number", //0
             "frame.time_delta", //1
             "frame.time", //2
@@ -82,11 +96,40 @@ public class PackageFields {
             "tcp.dstport", //27
             "udp.srcport", // 28
             "udp.dstport", //29
-            "_ws.col.info", //30
+            "_ws.col.info" //30
+    };
 
+    /** Appended by the producer after the tshark columns, in this order. */
+    public final static String[] TRAILER_FIELDS = new String[]{
             "username", //31
             "hostname", //32
-            "filterCode" //33
+            "filterCode", //33
+            "fromPcap", //34
+            "pcapFile" //35
     };
+
+    /** Number of tab separated columns in a well formed dtm-package record. */
+    public static final int FIELD_COUNT = TSHARK_FIELDS.length + TRAILER_FIELDS.length;
+
+    /** Full column list, tshark columns followed by the trailer. */
+    public final static String[] fields = concat(TSHARK_FIELDS, TRAILER_FIELDS);
+
+    static {
+        if (TSHARK_FIELDS.length != WS_COL_INFO + 1
+                || TRAILER_FIELDS.length != PCAP_FILE - WS_COL_INFO
+                || FIELD_COUNT != PCAP_FILE + 1) {
+            throw new IllegalStateException("PackageFields layout is inconsistent: "
+                    + TSHARK_FIELDS.length + " tshark fields + " + TRAILER_FIELDS.length
+                    + " trailer fields do not match the index constants (PCAP_FILE=" + PCAP_FILE
+                    + "). Update the names and the constants together.");
+        }
+    }
+
+    private static String[] concat(String[] first, String[] second){
+        String[] all = new String[first.length + second.length];
+        System.arraycopy(first, 0, all, 0, first.length);
+        System.arraycopy(second, 0, all, first.length, second.length);
+        return all;
+    }
 
 }

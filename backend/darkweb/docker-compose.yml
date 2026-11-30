@@ -1,3 +1,12 @@
+# Container log rotation. Without this, /var/lib/docker/containers/*/*-json.log
+# grows without bound for every service here (cleanup-logs.sh does not touch
+# Docker's own logs) and is a recurring cause of a full disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   dark-web-backend:
     build: .
@@ -5,3 +14,16 @@ services:
     ports:
       - "8001:8000"
     restart: unless-stopped
+    environment:
+      # Authentication (AUTH-CONTRACT.md). JWT_SECRET is generated per
+      # deployment by backend/gen-secrets.sh and exported by backend/start.sh.
+      # Mandatory interpolation: a container that comes up without it would be
+      # a container with no authentication, so fail before starting instead.
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET not set - run via backend/start.sh}
+      # Diagnostic only. false logs every request that would have been rejected
+      # and allows it; it must never be set to false in a deployment.
+      - AUTH_ENFORCED=${AUTH_ENFORCED:-true}
+      # The browser origin CORS accepts. start.sh derives it from SERVER_IP.
+      - DASHBOARD_ORIGIN=${DASHBOARD_ORIGIN:-http://localhost:3000}
+    mem_limit: 1g
+    logging: *logging

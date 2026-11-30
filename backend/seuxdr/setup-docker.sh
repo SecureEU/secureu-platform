@@ -4,6 +4,13 @@ set -e
 # =============================================================================
 # SEUXDR Docker Setup Script
 # Automates the deployment of SEUXDR (Host-Based Intrusion Detection System)
+#
+# STANDALONE INSTALLER - for deploying SEUXDR on its own.
+# As part of the SECUR-EU platform, backend/start.sh does this instead (it seeds
+# manager.yaml and localhost.ext from their .example files and patches the host
+# IP into both), so do NOT run this script on a platform install: it asks for
+# ports and hostnames start.sh already decided and rewrites docker-compose.yml
+# and Dockerfile in place.
 # =============================================================================
 
 # Get script directory
@@ -249,11 +256,6 @@ collect_user_input() {
     echo "-------------------"
 
     # Frontend port
-    read -p "Frontend port [8080]: " PORT_FRONTEND
-    PORT_FRONTEND=${PORT_FRONTEND:-8080}
-    while ! validate_port "$PORT_FRONTEND" "Frontend"; do
-        read -p "Enter a valid frontend port: " PORT_FRONTEND
-    done
 
     # TLS API port
     read -p "Manager TLS API port [8443]: " PORT_TLS
@@ -297,20 +299,6 @@ collect_user_input() {
             read -p "Manager TLS private key path: " CUSTOM_MANAGER_KEY
         done
 
-        # Frontend TLS cert
-        read -p "Frontend TLS certificate path (.crt/.pem): " CUSTOM_FRONTEND_CERT
-        while [ ! -f "$CUSTOM_FRONTEND_CERT" ]; do
-            print_error "File not found: $CUSTOM_FRONTEND_CERT"
-            read -p "Frontend TLS certificate path: " CUSTOM_FRONTEND_CERT
-        done
-
-        # Frontend TLS key
-        read -p "Frontend TLS private key path (.key/.pem): " CUSTOM_FRONTEND_KEY
-        while [ ! -f "$CUSTOM_FRONTEND_KEY" ]; do
-            print_error "File not found: $CUSTOM_FRONTEND_KEY"
-            read -p "Frontend TLS private key path: " CUSTOM_FRONTEND_KEY
-        done
-
         # Optional CA cert
         read -p "CA certificate path (optional, press Enter to skip): " CUSTOM_CA_CERT
         if [ -n "$CUSTOM_CA_CERT" ] && [ ! -f "$CUSTOM_CA_CERT" ]; then
@@ -341,7 +329,6 @@ collect_user_input() {
     fi
     echo -e "Container Hostname: ${GREEN}$CONTAINER_HOSTNAME${NC}"
     echo ""
-    echo -e "Frontend Port:      ${GREEN}$PORT_FRONTEND${NC}"
     echo -e "Manager TLS Port:   ${GREEN}$PORT_TLS${NC}"
     echo -e "Manager mTLS Port:  ${GREEN}$PORT_MTLS${NC}"
     echo ""
@@ -373,7 +360,6 @@ backup_configs() {
     # Backup existing config files
     [ -f "localhost.ext" ] && cp "localhost.ext" "$BACKUP_DIR/"
     [ -f "manager/manager.yaml" ] && cp "manager/manager.yaml" "$BACKUP_DIR/"
-    [ -f "manager_front/.env" ] && cp "manager_front/.env" "$BACKUP_DIR/"
     [ -f "docker-compose.yml" ] && cp "docker-compose.yml" "$BACKUP_DIR/"
     [ -f "Dockerfile" ] && cp "Dockerfile" "$BACKUP_DIR/"
 
@@ -418,6 +404,14 @@ IP.1 = $SERVER_IP"
 update_manager_yaml() {
     print_step "Updating manager/manager.yaml..."
 
+    # manager.yaml is generated, not tracked: only manager.yaml.example is in git (backend/start.sh
+    # does the same seeding). On a fresh clone every sed_inplace below used to fail on a file that
+    # was not there and, under `set -e`, aborted the whole script halfway through configuration.
+    if [ ! -f "manager/manager.yaml" ]; then
+        cp "manager/manager.yaml.example" "manager/manager.yaml"
+        print_success "Generated manager/manager.yaml from manager.yaml.example"
+    fi
+
     # Use sed to update the manager.yaml file
     # Update tls_server and mtls_server to 0.0.0.0 (bind to all interfaces inside container)
     sed_inplace "s|^tls_server:.*|tls_server: \"0.0.0.0\"|" manager/manager.yaml
@@ -433,7 +427,6 @@ update_manager_yaml() {
     sed_inplace "s|^mtls_port:.*|mtls_port: $PORT_MTLS|" manager/manager.yaml
 
     # Update frontend_port
-    sed_inplace "s|^frontend_port:.*|frontend_port: $PORT_FRONTEND|" manager/manager.yaml
 
     # Update use_system_ca based on certificate mode
     if [ "$USE_CUSTOM_CERTS" = "y" ]; then
@@ -525,22 +518,6 @@ update_manager_yaml() {
     print_success "Updated manager/manager.yaml"
 }
 
-update_frontend_env() {
-    print_step "Updating manager_front/.env..."
-
-    # Update VITE_ROOT_URI
-    local new_uri="https://$CONFIG_DOMAIN:$PORT_TLS"
-
-    cat > manager_front/.env << EOF
-VITE_ROOT_URI=$new_uri
-VITE_HTTPS_KEY=certs/frontend.key
-VITE_HTTPS_CERT=certs/frontend.crt
-VITE_USE_TLS=false
-EOF
-
-    print_success "Updated manager_front/.env"
-}
-
 update_docker_compose() {
     print_step "Updating docker-compose.yml..."
 
@@ -551,9 +528,6 @@ update_docker_compose() {
     # The ports are in format "host:container"
     sed_inplace "s|\"[0-9]*:8443\"|\"$PORT_TLS:8443\"|" docker-compose.yml
     sed_inplace "s|\"[0-9]*:8081\"|\"$PORT_MTLS:8081\"|" docker-compose.yml
-
-    # Update ports for frontend service
-    sed_inplace "s|\"[0-9]*:8080\"|\"$PORT_FRONTEND:8080\"|" docker-compose.yml
 
     print_success "Updated docker-compose.yml"
 }
@@ -576,7 +550,6 @@ generate_certificates() {
 
     # Create cert directories
     mkdir -p manager/certs
-    mkdir -p manager_front/certs
     mkdir -p agent/certs
 
     if [ "$USE_CUSTOM_CERTS" = "y" ]; then
@@ -586,10 +559,6 @@ generate_certificates() {
         # Manager certs
         cp "$CUSTOM_MANAGER_CERT" manager/certs/server.crt
         cp "$CUSTOM_MANAGER_KEY" manager/certs/server.key
-
-        # Frontend certs
-        cp "$CUSTOM_FRONTEND_CERT" manager_front/certs/frontend.crt
-        cp "$CUSTOM_FRONTEND_KEY" manager_front/certs/frontend.key
 
         # CA cert if provided
         if [ -n "$CUSTOM_CA_CERT" ]; then
@@ -605,7 +574,6 @@ generate_certificates() {
         # Remove existing certs to regenerate with new IP/domain
         rm -f manager/certs/server.key manager/certs/server.crt manager/certs/server.req
         rm -f manager/certs/server-ca.key manager/certs/server-ca.crt
-        rm -f manager_front/certs/frontend.key manager_front/certs/frontend.crt manager_front/certs/frontend.req
         rm -f agent/certs/server-ca.crt
 
         # Run gen-certs.sh
@@ -715,7 +683,6 @@ print_summary() {
     local access_domain="$CONFIG_DOMAIN"
 
     echo -e "${GREEN}Access URLs:${NC}"
-    echo -e "  Frontend:    https://$access_domain:$PORT_FRONTEND"
     echo -e "  Manager API: https://$access_domain:$PORT_TLS"
     echo ""
 
@@ -744,7 +711,6 @@ print_summary() {
     if [ "$USE_CUSTOM_CERTS" != "y" ]; then
         echo -e "${YELLOW}Next Steps:${NC}"
         echo -e "  1. Add the CA certificate to your browser/system to avoid warnings"
-        echo -e "  2. Access the frontend at https://$access_domain:$PORT_FRONTEND"
         echo -e "  3. Register agents to start monitoring"
     fi
     echo ""
@@ -763,7 +729,6 @@ main() {
     print_step "Updating configuration files..."
     update_localhost_ext
     update_manager_yaml
-    update_frontend_env
     update_docker_compose
     update_dockerfile
     echo ""

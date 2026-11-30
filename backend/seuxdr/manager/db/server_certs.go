@@ -1,3 +1,5 @@
+//go:generate mockgen -destination=../mocks/mock_servercerts.go -package=mocks -source=$GOFILE
+
 package db
 
 import (

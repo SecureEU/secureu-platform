@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar } from 'recharts';
 import { Shield, Network, Wifi, Clock, Server, AlertTriangle } from 'lucide-react';
+import { apiFetch } from '@/utils/apiFetch';
 
 const PENTEST_API_URL = process.env.NEXT_PUBLIC_PENTEST_API_URL || 'http://localhost:3001';
 
@@ -39,7 +40,7 @@ const Overview = () => {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const response = await fetch(`${PENTEST_API_URL}/overview`, {
+        const response = await apiFetch(`${PENTEST_API_URL}/overview`, {
           headers: { 'ngrok-skip-browser-warning': 'true' }
         });
         if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
@@ -61,10 +62,17 @@ const Overview = () => {
   const vulnerabilitySeverityData = (scanData.graphs?.vulnerabilities || []).map(item => ({
     name: item.riskdesc,
     value: item.count,
+    // Critical, Informational and Unknown are reachable now that the overview
+    // counts nmap/vulners CVEs by CVSS band alongside ZAP's riskdesc. Before,
+    // only ZAP fed this chart and ZAP never emits Critical, so a CVSS 9.8+ CVE
+    // either went uncounted or fell to the grey default.
     color: {
+      Critical: '#b91c1c',
       High: '#ef4444',
       Medium: '#f97316',
-      Low: '#3b82f6'
+      Low: '#3b82f6',
+      Informational: '#94a3b8',
+      Unknown: '#64748b'
     }[item.riskdesc] || '#64748b'
   }));
 

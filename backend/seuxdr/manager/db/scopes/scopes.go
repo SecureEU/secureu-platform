@@ -49,15 +49,6 @@ func OrderBy(column, direction string) func(*gorm.DB) *gorm.DB {
 	}
 }
 
-func LimitScope(n int) func(*gorm.DB) *gorm.DB {
-	return func(db *gorm.DB) *gorm.DB {
-		if n <= 0 {
-			n = 1 // Default to 1 if an invalid limit is provided
-		}
-		return db.Limit(n)
-	}
-}
-
 func ByEmailEquals(email string) func(db *gorm.DB) *gorm.DB {
 	return func(db *gorm.DB) *gorm.DB {
 		return db.Where("email = (?)", email)
@@ -82,18 +73,6 @@ func ByUserID(userID int64) func(db *gorm.DB) *gorm.DB {
 	}
 }
 
-func ByOrgTableUserID(userID int64) func(db *gorm.DB) *gorm.DB {
-	return func(db *gorm.DB) *gorm.DB {
-		return db.Where("organisations.user_id = (?)", userID)
-	}
-}
-
-func ByOrgTableID(id int64) func(db *gorm.DB) *gorm.DB {
-	return func(db *gorm.DB) *gorm.DB {
-		return db.Where("organisations.id = (?)", id)
-	}
-}
-
 func ByExpiresAtLessThan(tm time.Time) func(db *gorm.DB) *gorm.DB {
 	return func(db *gorm.DB) *gorm.DB {
 		return db.Where("expires_at < (?)", tm)
@@ -107,19 +86,7 @@ func ByChildGroupID(groupID int64) func(db *gorm.DB) *gorm.DB {
 	}
 }
 
-func ByRole(role string) func(db *gorm.DB) *gorm.DB {
-	return func(db *gorm.DB) *gorm.DB {
-		return db.Where("role = (?)", role)
-	}
-}
-
 func ByGroupIDs(groupIDs []int64) func(db *gorm.DB) *gorm.DB {
-	return func(db *gorm.DB) *gorm.DB {
-		return db.Where("group_id IN (?)", groupIDs)
-	}
-}
-
-func ByIDs(groupIDs []int64) func(db *gorm.DB) *gorm.DB {
 	return func(db *gorm.DB) *gorm.DB {
 		return db.Where("group_id IN (?)", groupIDs)
 	}

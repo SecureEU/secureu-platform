@@ -1,8 +1,8 @@
-import json
 import sqlite3
 from flask import current_app, g, jsonify
-import os
 from datetime import datetime
+
+from . import derive
 
 def get_db():
     if "db" not in g:
@@ -21,14 +21,31 @@ def close_db(e=None):
     return
 
 
-def init_db():
-    db_path = current_app.config["DATABASE"]
+# Columns added after the first release. The schema file creates them for a new
+# database; an existing one is migrated in place, because every deployment has a
+# scans.db on a volume that schema.sql never reaches again.
+ADDED_COLUMNS = {
+    # The port was accepted by /api/scan, used for the scan and then thrown
+    # away, so /api/host answered a hardcoded 443 for every host - a scan of
+    # :8443 was indistinguishable from one of :443. NULL for the rows written
+    # before this column existed, which the UI renders as "Unknown".
+    "port": "INTEGER",
+}
 
-    if not os.path.exists(db_path):
-        db = get_db()
-        with current_app.open_resource("./schema.sql") as f:
-            db.executescript(f.read().decode('utf-8'))
-        return
+
+def init_db():
+    db = get_db()
+
+    # CREATE TABLE IF NOT EXISTS, so this is safe on an existing database and
+    # also repairs one whose file exists without the table in it.
+    with current_app.open_resource("./schema.sql") as f:
+        db.executescript(f.read().decode('utf-8'))
+
+    existing = {row[1] for row in db.execute("PRAGMA table_info(scans)")}
+    for column, column_type in ADDED_COLUMNS.items():
+        if column not in existing:
+            db.execute(f"ALTER TABLE scans ADD COLUMN {column} {column_type}")
+    db.commit()
 
 
 def init_app(app):
@@ -36,7 +53,7 @@ def init_app(app):
 
 
 def insert_scan_result(
-    host, server_type, ssl_version, cipher, header_values, key_type, key_size,
+    host, port, server_type, ssl_version, cipher, header_values, key_type, key_size,
     serial_number, subject, issuer, valid_until, expires_in, has_expired, status,
     rsa_modulus_n, rsa_modulus_e, protocols, ai_analysis, weak_ciphers, sslv3_supported, tls1_supported, tls1_1_supported, heartbleed
 ):
@@ -45,10 +62,10 @@ def insert_scan_result(
 
     query = '''
     INSERT INTO scans (
-        host, server_type, ssl_version, cipher, header_values, key_type, key_size, 
-        serial_number, subject, issuer, valid_until, expires_in, 
-        has_expired, scan_month, status, rsa_modulus_n, rsa_modulus_e, protocols, ai_analysis, weak_ciphers, sslv3_supported, tls1_supported, tls1_1_supported, heartbleed 
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        host, port, server_type, ssl_version, cipher, header_values, key_type, key_size,
+        serial_number, subject, issuer, valid_until, expires_in,
+        has_expired, scan_month, status, rsa_modulus_n, rsa_modulus_e, protocols, ai_analysis, weak_ciphers, sslv3_supported, tls1_supported, tls1_1_supported, heartbleed
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     '''
 
     scan_date = datetime.now()
@@ -56,6 +73,7 @@ def insert_scan_result(
 
     cursor.execute(query, (
         host,
+        port,
         server_type,
         ssl_version,
         cipher,
@@ -94,20 +112,11 @@ def get_scans():
     cursor.execute("SELECT * FROM scans ORDER BY id DESC")
     scans = cursor.fetchall()
 
-    results = []
-    for row in scans:
-        scan = dict(row)
-        if 'header_values' in scan:
-            try:
-                scan['header_values'] = json.loads(scan['header_values'])
-            except json.JSONDecodeError:
-                scan['header_values'] = None
-        if 'scan_date' in scan:
-            scan['scan_date'] = scan['scan_date'].strftime('%Y-%m-%d %H:%M:%S')
-        results.append(scan)
-
-
-    return jsonify(results)
+    # derive.list_row adds the fields the host list and the analytics dashboard
+    # read - vulnerable, server, date, port - which the raw row does not have
+    # under those names. Returning the raw row is what made every host render
+    # as "Secure".
+    return jsonify([derive.list_row(row) for row in scans])
 
 
 def get_latest_scans():
@@ -127,19 +136,7 @@ def get_latest_scans():
 
     scans = cursor.fetchall()
 
-    results = []
-    for row in scans:
-        scan = dict(row)
-        if 'header_values' in scan:
-            try:
-                scan['header_values'] = json.loads(scan['header_values'])
-            except json.JSONDecodeError:
-                scan['header_values'] = None
-        if 'scan_date' in scan:
-            scan['scan_date'] = scan['scan_date'].strftime('%Y-%m-%d %H:%M:%S')
-        results.append(scan)
-
-    return jsonify(results)
+    return jsonify([derive.list_row(row) for row in scans])
 
 
 def get_scan(scan_id):
@@ -153,12 +150,11 @@ def get_scan(scan_id):
     if result is None:
         return None
 
-    if 'scan_date' in result:
-        result['scan_date'] = result['scan_date'].strftime('%Y-%m-%d %H:%M:%S')
-
-    columns = [column[0] for column in cursor.description]
-
-    result = dict(zip(columns, result))
-
-    return result
+    # The strftime that used to stand here was guarded by `'scan_date' in
+    # result`, which on a sqlite3.Row tests the row's values rather than its
+    # keys and so was never true: /api/host emitted the raw datetime, which
+    # jsonify renders as "Mon, 09 Nov 2026 12:00:00 GMT", while /api/scans
+    # emitted "2026-11-09 12:00:00" for the same scan. Both are formatted in
+    # derive.scan_date now.
+    return dict(result)
 

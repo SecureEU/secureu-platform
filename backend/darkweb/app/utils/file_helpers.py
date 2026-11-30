@@ -53,6 +53,10 @@ def split_search(search_str):
             search_str_first_split = search_str.split('-')
             length = len(search_str_first_split)
             search_str_second_split = search_str_first_split[length-1].split('__')
+            if len(search_str_second_split) < 2:
+                # The '__' separator is not inside the last '-' segment (e.g. "a__-"),
+                # so there is no trailing term to split off: quote the whole string.
+                return '"' + search_str + '"'
             search_str_temp = ' ' + search_str_second_split[1]
             del search_str_first_split[-1]
             if length > 2:

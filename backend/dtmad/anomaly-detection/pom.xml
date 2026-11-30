@@ -17,7 +17,15 @@
     <artifactId>anomaly-detection</artifactId>
 
     <properties>
-        <scala.version>2.12.11</scala.version>
+        <!-- Must match the Scala that Spark itself was built against (spark-parent_2.12:3.5.8
+             declares scala.version 2.12.18). These three are DIRECT dependencies here, so they
+             beat the version Spark brings in transitively, and 2.12.11's
+             scala.runtime.LambdaDeserializer cannot deserialise a lambda compiled by 2.12.18:
+             every Spark task closure - including Spark's own inside RDD - failed with
+             "IllegalArgumentException: too many arguments" from LambdaMetafactory.altMetafactory,
+             so no RDD operation ran at all. Reproducible outside the test harness, so this was
+             breaking AdmlKMeans and the sflow kernel in production, not just the suite. -->
+        <scala.version>2.12.18</scala.version>
         <hbase.version>2.1.4</hbase.version>
         <!-- Spring Boot 2.3.0 manages netty at 4.1.49, but Spark was moved to
              3.5.7 in the Dependabot sweep and its network layer calls a
@@ -27,7 +35,45 @@
              4.1.96 is what Spark 3.5.7 itself pulls in for the artifacts
              Spring Boot does not manage, so this aligns the whole tree on it. -->
         <netty.version>4.1.96.Final</netty.version>
+        <!-- Same shape of problem as netty above. jackson-core/annotations/databind were bumped to
+             2.18.11 as individual dependencies by the Dependabot sweep, but jackson-module-scala
+             is only reached transitively through Spark and so kept the 2.11.0 that Spring Boot
+             2.3's jackson-bom pins. Spark builds a Scala-module ObjectMapper in the static
+             initialiser of RDDOperationScope, so EVERY RDD operation - every kmeans and sflow run
+             - died with "Scala module 2.11.0 requires Jackson Databind version >= 2.11.0 and <
+             2.12.0". Overriding the bom version moves the whole Jackson tree together. -->
+        <jackson-bom.version>2.18.11</jackson-bom.version>
+        <!-- SECEU-04: Spring Boot 2.3.0 pins log4j2.version to 2.13.2, which shipped
+             log4j-to-slf4j and log4j-1.2-api inside the fat JAR below the fixed
+             version even though log4j-api/core were pinned individually. Overriding
+             the property moves every Boot-managed Log4j artefact together. -->
+        <log4j2.version>2.25.5</log4j2.version>
+        <!-- Spring Boot 2.3.0 manages every spring-* artefact at 5.2.6.RELEASE, so
+             bumping spring-web/spring-context in sphinx-common changed the declared
+             dependency and left the fat JAR on 5.2.6 - the same shape of mistake
+             SECEU-04 documented. Overriding Boot's property is what moves the
+             artefacts. 5.3.39 is the last Spring Framework 5.x and keeps Java 8. -->
+        <spring-framework.version>5.3.39</spring-framework.version>
     </properties>
+
+    <!--
+      SECEU-04. Spring Boot 2.3.0 manages the Log4j artefacts through ${log4j2.version}
+      above, which covers log4j-api/core/to-slf4j/1.2-api/jul. It does NOT manage
+      log4j-slf4j2-impl, which Spark 3.5.8 brings in at 2.20.0, so that one needs the
+      BOM. Importing it here rather than in sphinx-root because this module's parent is
+      spring-boot-starter-parent, not sphinx-root; sphinx-root only aggregates it.
+    -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.apache.logging.log4j</groupId>
+                <artifactId>log4j-bom</artifactId>
+                <version>${log4j2.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
 
@@ -70,7 +116,9 @@
         <dependency>
             <groupId>org.json</groupId>
             <artifactId>json</artifactId>
-            <version>20231013</version>
+            <!-- GHSA-ghc9-756g-vrcv: JSONTokener unbounded numeric-string DoS,
+                 fixed in 20260719. -->
+            <version>20260719</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -79,7 +127,7 @@
         <dependency>
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
-            <version>42.7.11</version>
+            <version>42.7.12</version>
             <scope>runtime</scope>
         </dependency>
         <dependency>
@@ -142,30 +190,30 @@
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-core</artifactId>
-            <version>2.18.6</version>
+            <version>2.18.11</version>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-annotations</artifactId>
-            <version>2.18.6</version>
+            <version>2.18.11</version>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
-            <version>2.18.6</version>
+            <version>2.18.11</version>
         </dependency>
 
         <dependency>
             <groupId>org.apache.spark</groupId>
             <artifactId>spark-core_2.12</artifactId>
-            <version>3.5.7</version>
+            <version>3.5.8</version>
             <!--<version>2.4.7</version>-->
         </dependency>
 
         <dependency>
             <groupId>org.apache.spark</groupId>
             <artifactId>spark-mllib_2.12</artifactId>
-            <version>3.5.7</version>
+            <version>3.5.8</version>
             <!--<version>2.4.7</version>-->
         </dependency>
 
@@ -174,6 +222,24 @@
             <groupId>org.apache.hadoop</groupId>
             <artifactId>hadoop-common</artifactId>
             <version>3.4.0</version>
+            <exclusions>
+                <!-- SECEU-04. Hadoop replaces Log4j 1.x with reload4j, its
+                     maintained fork, and binds SLF4J to it. That is a second
+                     binding beside log4j-slf4j-impl below, which SLF4J resolves
+                     by picking one arbitrarily and warning about it, and it
+                     leaves a 1.x-era logging stack in the artefact. The 1.x API
+                     these libraries compile against is served by
+                     log4j-1.2-api 2.25.5, so logging keeps working through the
+                     2.x implementation alone. -->
+                <exclusion>
+                    <groupId>ch.qos.reload4j</groupId>
+                    <artifactId>reload4j</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-reload4j</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
 
         <dependency>
@@ -200,6 +266,24 @@
             <artifactId>hbase</artifactId>
             <version>${hbase.version}</version>
             <type>pom</type>
+            <exclusions>
+                <!-- SECEU-04. HBase 2.1.4 drags in Log4j 1.2.17, which has been
+                     end-of-life since 2015, and slf4j-log4j12, which binds SLF4J
+                     to it. Both land in the fat JAR beside the 2.x artefacts, so
+                     the application shipped a Log4j 1.x on the classpath however
+                     carefully 2.x was pinned, and SLF4J had two bindings to
+                     choose between. log4j-1.2-api and log4j-slf4j-impl (2.25.5,
+                     declared below) already provide the 1.x API and the SLF4J
+                     binding, so nothing loses a logger by removing these. -->
+                <exclusion>
+                    <groupId>log4j</groupId>
+                    <artifactId>log4j</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-log4j12</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
 
         <!-- https://mvnrepository.com/artifact/org.apache.hbase/hbase-client -->
@@ -252,16 +336,52 @@
             <groupId>org.apache.hbase</groupId>
             <artifactId>hbase-mapreduce</artifactId>
             <version>${hbase.version}</version>
+            <exclusions>
+                <!-- SECEU-04. HBase 2.1.4 drags in Log4j 1.2.17, which has been
+                     end-of-life since 2015, and slf4j-log4j12, which binds SLF4J
+                     to it. Both land in the fat JAR beside the 2.x artefacts, so
+                     the application shipped a Log4j 1.x on the classpath however
+                     carefully 2.x was pinned, and SLF4J had two bindings to
+                     choose between. log4j-1.2-api and log4j-slf4j-impl (2.25.5,
+                     declared below) already provide the 1.x API and the SLF4J
+                     binding, so nothing loses a logger by removing these. -->
+                <exclusion>
+                    <groupId>log4j</groupId>
+                    <artifactId>log4j</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-log4j12</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.apache.hbase</groupId>
             <artifactId>hbase-client</artifactId>
             <version>${hbase.version}</version>
+            <exclusions>
+                <!-- SECEU-04. HBase 2.1.4 drags in Log4j 1.2.17, which has been
+                     end-of-life since 2015, and slf4j-log4j12, which binds SLF4J
+                     to it. Both land in the fat JAR beside the 2.x artefacts, so
+                     the application shipped a Log4j 1.x on the classpath however
+                     carefully 2.x was pinned, and SLF4J had two bindings to
+                     choose between. log4j-1.2-api and log4j-slf4j-impl (2.25.5,
+                     declared below) already provide the 1.x API and the SLF4J
+                     binding, so nothing loses a logger by removing these. -->
+                <exclusion>
+                    <groupId>log4j</groupId>
+                    <artifactId>log4j</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-log4j12</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.apache.zookeeper</groupId>
             <artifactId>zookeeper</artifactId>
-            <version>3.4.14</version>
+            <version>3.7.2</version>
         </dependency>
         <dependency>
             <groupId>org.springframework</groupId>
@@ -308,25 +428,25 @@
         <dependency>
             <groupId>org.apache.kafka</groupId>
             <artifactId>kafka-clients</artifactId>
-            <version>2.8.1</version>
+            <version>3.9.2</version>
         </dependency>
 
         <dependency>
             <groupId>org.apache.logging.log4j</groupId>
             <artifactId>log4j-api</artifactId>
-            <version>2.25.4</version>
+            <version>2.25.5</version>
         </dependency>
 
         <dependency>
             <groupId>org.apache.logging.log4j</groupId>
             <artifactId>log4j-slf4j-impl</artifactId>
-            <version>2.25.4</version>
+            <version>2.25.5</version>
         </dependency>
 
         <dependency>
             <groupId>org.apache.logging.log4j</groupId>
             <artifactId>log4j-core</artifactId>
-            <version>2.25.4</version>
+            <version>2.25.5</version>
         </dependency>
 
     </dependencies>
@@ -344,6 +464,30 @@
         </pluginManagement>
 
         <plugins>
+            <!-- Spark reaches into sun.nio.ch.DirectBuffer, which JDK 17 does not export: without
+                 these the first JavaSparkContext dies with "IllegalAccessError ... module
+                 java.base does not export sun.nio.ch". start-ad.sh passes exactly this list to the
+                 packaged jar, so the test JVM and the running service agree - a Spark failure in
+                 the suite now means a Spark failure in production, not a missing test flag. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>--add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED</argLine>
+                    <environmentVariables>
+                        <!--
+                          AuthConfig refuses to build without JWT_SECRET, exactly as the contract
+                          requires of the running service. Supplying a throwaway one here keeps the
+                          @SpringBootTest classes failing where they already fail (Liquibase, no
+                          Postgres on :8432) instead of failing earlier for a new reason, so a real
+                          regression is still visible in the error count. It is test-only and is
+                          never read by the packaged application.
+                        -->
+                        <JWT_SECRET>surefire-only-not-a-deployment-secret</JWT_SECRET>
+                    </environmentVariables>
+                </configuration>
+            </plugin>
+
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>

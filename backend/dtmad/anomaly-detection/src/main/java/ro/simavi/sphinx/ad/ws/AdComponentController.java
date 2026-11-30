@@ -12,7 +12,6 @@ import ro.simavi.sphinx.ad.services.AnomalyDetectionService;
 import springfox.documentation.annotations.ApiIgnore;
 
 import java.util.List;
-import java.util.Optional;
 
 @RestController
 @RequestMapping("/component")
@@ -41,30 +40,24 @@ public class AdComponentController {
     @ApiIgnore
     @GetMapping(value = "/disable/{id}")
     public AdComponentEntity disable(@PathVariable(name = "id") Long id) {
-        Optional<AdComponentEntity> componentEntityOptional = adComponentRepository.findById(id);
-        if (componentEntityOptional.isPresent()) {
+        AdComponentEntity component = adComponentRepository.findById(id)
+                .orElseThrow(() -> ResourceNotFoundException.of("component", id));
 
-            AdComponentEntity adComponentEntity = adComponentService.enable(componentEntityOptional.get(), Boolean.FALSE);
+        AdComponentEntity adComponentEntity = adComponentService.enable(component, Boolean.FALSE);
+        anomalyDetectionService.removeComponentService(component);
 
-            adComponentService.enable(componentEntityOptional.get(), Boolean.FALSE);
-            anomalyDetectionService.removeComponentService(componentEntityOptional.get());
-
-            return adComponentEntity;
-
-        }
-        return componentEntityOptional.get();
+        return adComponentEntity;
     }
 
     @ApiIgnore
     @GetMapping(value = "/enable/{id}")
     public AdComponentEntity enable(@PathVariable(name = "id") Long id) {
-        Optional<AdComponentEntity> componentEntityOptional = adComponentRepository.findById(id);
-        if (componentEntityOptional.isPresent()) {
-            AdComponentEntity adComponentEntity =  adComponentService.enable(componentEntityOptional.get(), Boolean.TRUE);
-            anomalyDetectionService.addComponentService(componentEntityOptional.get());
-            return adComponentEntity;
-        }
-        return componentEntityOptional.get();
+        AdComponentEntity component = adComponentRepository.findById(id)
+                .orElseThrow(() -> ResourceNotFoundException.of("component", id));
+
+        AdComponentEntity adComponentEntity = adComponentService.enable(component, Boolean.TRUE);
+        anomalyDetectionService.addComponentService(component);
+        return adComponentEntity;
     }
 
     private ResponseModel getResponseModel(Boolean result){

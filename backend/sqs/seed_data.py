@@ -1,5 +1,6 @@
 """Seed OpenSearch with realistic Mirai botnet detection data."""
 import random
+import re
 import json
 from datetime import datetime, timedelta, timezone
 from opensearchpy import OpenSearch, helpers
@@ -36,7 +37,24 @@ MIRAI_SIGNATURES = [
     "ET MALWARE IoT Bot Propagation",
     "ET EXPLOIT Default IoT Credential Login",
 ]
-MIRAI_STAGES = ["scan", "exploit", "c2_beacon", "propagation", "ddos_attack", "credential_stuffing"]
+# Must match the mirai_stage rules in logstash/pipeline/kafka-to-opensearch.conf,
+# in both vocabulary and precedence: seeded data has to look like pipeline data
+# or the dashboard gets tested against something the pipeline never produces.
+MIRAI_STAGE_RULES = [
+    ("c2_beacon", r"(cnc|c2|c&c|beacon|command and control)"),
+    ("credential_stuffing", r"(brute.?force|credential|default .*(login|password)|password guess)"),
+    ("propagation", r"(propagat|download|dropper|payload|busybox|wget|tftp|binary)"),
+    ("ddos_attack", r"(\bdos\b|\bddos\b|flood|amplification|volumetric)"),
+    ("scan", r"(scan|probe|sweep|recon)"),
+    ("exploit", r"(exploit|\bcve-|\brce\b|injection|overflow|traversal)"),
+]
+
+
+def mirai_stage_for(signature):
+    for stage, pattern in MIRAI_STAGE_RULES:
+        if re.search(pattern, signature, re.IGNORECASE):
+            return stage
+    return "unclassified"
 CATEGORIES = ["Trojan", "Malware", "Exploit", "Scan", "Botnet Activity"]
 
 ET_SIGNATURES = [
@@ -75,7 +93,11 @@ DDOS_SIGNATURES = [
     "ET DOS Amplification Attack Detected",
     "ET DOS Volumetric Attack Detected",
 ]
-ATTACK_TARGETS = ["web_server", "dns_server", "iot_gateway", "database", "api_server"]
+# attack_target was removed along with the dashboard panel that read it:
+# nothing in Suricata's EVE output identifies a target's *role*
+# (web_server / dns_server / iot_gateway / ...), and guessing it from dest_port
+# would print a confident label that is frequently wrong. It needs an asset
+# inventory the platform does not have.
 
 
 def rand_ts(hours_back=168):
@@ -87,6 +109,7 @@ def rand_ts(hours_back=168):
 def gen_mirai_alerts(count=500):
     for _ in range(count):
         severity = random.choices([1, 2, 3], weights=[15, 35, 50])[0]
+        signature = random.choice(MIRAI_SIGNATURES)
         yield {
             "_index": "mirai-alerts-2026.03",
             "_source": {
@@ -98,15 +121,21 @@ def gen_mirai_alerts(count=500):
                 "dest_port": random.choice([23, 22, 80, 443, 2323, 8080, 8443, 5555]),
                 "proto": random.choice(PROTOCOLS),
                 "alert_severity": severity,
-                "alert_signature": random.choice(MIRAI_SIGNATURES),
+                "alert_signature": signature,
                 "alert_category": random.choice(CATEGORIES),
-                "mirai_stage": random.choice(MIRAI_STAGES),
+                "mirai_stage": mirai_stage_for(signature),
             },
         }
 
 
+# Mirrors the severity -> level mapping in
+# logstash/pipeline/kafka-to-opensearch.conf.
+DDOS_SEVERITY_LEVELS = {1: "critical", 2: "high", 3: "medium"}
+
+
 def gen_ddos_events(count=200):
     for _ in range(count):
+        ddos_severity = random.choice([1, 2, 3, 4])
         yield {
             "_index": "mirai-ddos-2026.03",
             "_source": {
@@ -117,9 +146,13 @@ def gen_ddos_events(count=200):
                 "src_port": random.randint(1024, 65535),
                 "dest_port": random.choice([80, 443, 53, 8080]),
                 "proto": random.choice(["TCP", "UDP"]),
-                "severity_level": random.choice(["critical", "high", "medium", "low"]),
+                "alert_severity": ddos_severity,
+                # Derived exactly as the logstash pipeline derives it
+                # (1 critical, 2 high, 3 medium, 4+ low), so seeded DDoS events
+                # carry a severity_level consistent with their severity instead
+                # of an unrelated random one.
+                "severity_level": DDOS_SEVERITY_LEVELS.get(ddos_severity, "low"),
                 "alert_signature": random.choice(DDOS_SIGNATURES),
-                "attack_target": random.choice(ATTACK_TARGETS),
                 "flow": {
                     "bytes_toserver": random.randint(50000, 50000000),
                     "bytes_toclient": random.randint(1000, 500000),

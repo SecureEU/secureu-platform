@@ -158,7 +158,14 @@ cleanup_queue() {
 }
 
 # ─────────────────────────────────────────────
-# 3. Docker system prune (dangling images/volumes only — safe)
+# 3. Docker system prune (dangling images and build cache only — safe)
+#
+# Volumes are deliberately NOT pruned, and the code must not be "corrected" to
+# match an earlier version of this comment that claimed they were. Docker calls
+# a named volume dangling as soon as no container references it, which is the
+# normal state of every data volume here while the stack is down - a `docker
+# volume prune` during a restart window would delete redflags_postgres_data,
+# seuxdr_seuxdr-queue and the OpenSearch store outright.
 # ─────────────────────────────────────────────
 cleanup_docker() {
     log "Docker: pruning dangling images and build cache..."

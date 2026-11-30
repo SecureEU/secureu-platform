@@ -36,6 +36,10 @@ public class BlackWebCategoryController {
     @ApiIgnore
     @PostMapping("/save")
     private ResponseModel save(@RequestBody @Valid BlackWebCategoryEntity blackWebEntity, BindingResult bindingResult, Model model, Principal principal) {
+        if (bindingResult.hasErrors()) {
+            return getResponseModel(Boolean.FALSE);
+        }
+
         blackWebCategoryService.save(blackWebEntity);
         return getResponseModel(Boolean.TRUE);
     }

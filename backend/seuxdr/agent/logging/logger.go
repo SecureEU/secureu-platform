@@ -1,5 +1,3 @@
-//go:generate: mockgen -destination=manager/mocks/mock_logging.go -package=mocks -source=manager/logging/logging.go
-
 package logging
 
 import (

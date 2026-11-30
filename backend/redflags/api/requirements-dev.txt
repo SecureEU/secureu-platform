@@ -1,0 +1,5 @@
+# Test-only dependencies. The suite exercises raw_log_reader directly and does
+# not import main.py, so it needs no database or LLM:
+#     cd backend/redflags/api && python3 -m pytest tests/
+-r requirements.txt
+pytest>=8.0

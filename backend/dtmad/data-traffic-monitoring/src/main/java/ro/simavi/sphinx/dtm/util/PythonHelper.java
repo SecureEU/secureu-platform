@@ -85,8 +85,11 @@ public class PythonHelper {
                         logger.info(exitCode+"");
 
                     } catch (IOException e) {
-                        logger.error("Error start process Python.... " );
-                        e.printStackTrace();
+                        // Name the path: the usual cause is that the script could not be resolved
+                        // from the working directory, and the old message said only "Error".
+                        logger.error("Error start process Python: could not run [" + exe + " " + filePath2
+                                + "] (requested \"" + filePath + "\", working dir "
+                                + System.getProperty("user.dir") + "): " + e.getMessage());
                     } catch (InterruptedException e) {
                         e.printStackTrace();
                     }
@@ -136,9 +139,17 @@ public class PythonHelper {
         if (filename == null || filename.trim().isEmpty()) return filename;
         File f = new File(filename);
         if (f.isAbsolute()) return f.getAbsolutePath();
-        // Try multiple bases depending on run config working dir (module, secureu repo, or SECUR-EU parent)
+        // Try multiple bases depending on run config working dir (module, secureu repo, or SECUR-EU parent).
+        //
+        // The two "dtmad/..." entries are the deployed ones and were missing: both launch paths run
+        // DTM with the working directory set to backend/ (start.sh cd's there, and install.sh's
+        // systemd unit sets WorkingDirectory=$BACKEND_DIR), so none of the original three bases
+        // resolved and ProcessBuilder was handed a path that does not exist. nfstream therefore
+        // never started on a real install, whatever else was wired up.
         String[] bases = {
             "src/test/resources",
+            "dtmad/data-traffic-monitoring/src/test/resources",
+            "data-traffic-monitoring/src/test/resources",
             "data-traffic-monitoring/data-traffic-monitoring/src/test/resources",
             "secureu/data-traffic-monitoring/data-traffic-monitoring/src/test/resources"
         };
