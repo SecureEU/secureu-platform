@@ -220,4 +220,24 @@ secureu-platform/
 
 ## License
 
-This project is developed as part of the SECUR-EU research initiative.
+Copyright 2026 The SECUR-EU Consortium.
+
+The SECUR-EU Platform is free and open source software, licensed under the
+[Apache License, Version 2.0](LICENSE). You may use, modify and redistribute it,
+including in commercial and closed-source products, provided you keep the licence
+and copyright notice and state any changes you made. The licence includes an
+express patent grant from every contributor. The software is provided "AS IS",
+without warranty or condition of any kind.
+
+Any organisation — including any small or medium-sized enterprise — may download
+and run the platform from <https://github.com/SecureEU/secureu-platform> at no
+cost. There is no licence key, registration or per-seat fee.
+
+What is licensed here is the platform itself: the dashboard, the backend services,
+the orchestration layer and the installer. The security tools the platform drives
+(nmap, OWASP ZAP, the Metasploit Framework, Wazuh, OpenSearch, Logstash) are not
+redistributed with it — they are fetched at install or scan time from their own
+publishers and remain under their own licences. See [NOTICE](NOTICE) for the list.
+
+Developed as part of the SECUR-EU project, co-funded by the European Union under
+the Digital Europe Programme (DIGITAL-ECCC-2022-101020560).

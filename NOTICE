@@ -1,0 +1,33 @@
+SECUR-EU Platform
+Copyright 2026 The SECUR-EU Consortium
+
+This product includes software developed as part of the SECUR-EU project,
+co-funded by the European Union under the Digital Europe Programme
+(grant agreement DIGITAL-ECCC-2022-101020560).
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+--------------------------------------------------------------------------
+Third-party components
+--------------------------------------------------------------------------
+
+This repository contains third-party source dependencies whose own licence
+texts are reproduced under backend/seuxdr/licenses/.
+
+The security tools the platform orchestrates are NOT redistributed in this
+repository. They are obtained at installation or scan time from their own
+publishers, as container images or distribution packages, and remain subject
+to their own licences:
+
+  nmap                    Nmap Public Source License (NPSL)
+  OWASP ZAP               Apache License 2.0
+  Metasploit Framework    BSD-3-Clause, with Rapid7 additional terms
+  Wazuh                   GNU General Public License v2
+  OpenSearch              Apache License 2.0
+  Logstash (OSS)          Apache License 2.0
+  Apache Spark / Hadoop   Apache License 2.0
+  Ollama                  MIT License
+
+Users are responsible for complying with the licence of each component they
+install. In particular, nmap's NPSL restricts redistribution; the platform
+avoids those restrictions by invoking nmap rather than shipping it.
