@@ -22,7 +22,31 @@
 		<maven.compiler.target>1.8</maven.compiler.target>
 		<java.version>8</java.version>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+		<log4j2.version>2.25.5</log4j2.version>
 	</properties>
+
+	<!--
+	  SECEU-04, vulnerable third-party libraries. Pinning log4j-api, log4j-core and
+	  log4j-slf4j-impl in each module left the bridge artefacts that Spring and Spark
+	  pull in transitively - log4j-to-slf4j, log4j-jul, log4j-1.2-api - at whatever
+	  version those parents happened to declare, so they shipped inside the fat JARs
+	  below the fixed version and a rescan raised the finding again. Importing the BOM
+	  here pins them for the modules that actually inherit from this POM - sphinx-common
+	  and database. data-traffic-monitoring and anomaly-detection declare
+	  spring-boot-starter-parent as their parent, so this block does NOT reach them and
+	  they carry the same pin in their own POMs.
+	-->
+	<dependencyManagement>
+		<dependencies>
+			<dependency>
+				<groupId>org.apache.logging.log4j</groupId>
+				<artifactId>log4j-bom</artifactId>
+				<version>${log4j2.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
 
 	<build>
 		<pluginManagement>

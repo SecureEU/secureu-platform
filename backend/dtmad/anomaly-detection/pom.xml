@@ -43,7 +43,31 @@
              - died with "Scala module 2.11.0 requires Jackson Databind version >= 2.11.0 and <
              2.12.0". Overriding the bom version moves the whole Jackson tree together. -->
         <jackson-bom.version>2.18.11</jackson-bom.version>
+        <!-- SECEU-04: Spring Boot 2.3.0 pins log4j2.version to 2.13.2, which shipped
+             log4j-to-slf4j and log4j-1.2-api inside the fat JAR below the fixed
+             version even though log4j-api/core were pinned individually. Overriding
+             the property moves every Boot-managed Log4j artefact together. -->
+        <log4j2.version>2.25.5</log4j2.version>
     </properties>
+
+    <!--
+      SECEU-04. Spring Boot 2.3.0 manages the Log4j artefacts through ${log4j2.version}
+      above, which covers log4j-api/core/to-slf4j/1.2-api/jul. It does NOT manage
+      log4j-slf4j2-impl, which Spark 3.5.8 brings in at 2.20.0, so that one needs the
+      BOM. Importing it here rather than in sphinx-root because this module's parent is
+      spring-boot-starter-parent, not sphinx-root; sphinx-root only aggregates it.
+    -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.apache.logging.log4j</groupId>
+                <artifactId>log4j-bom</artifactId>
+                <version>${log4j2.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
 
@@ -86,7 +110,9 @@
         <dependency>
             <groupId>org.json</groupId>
             <artifactId>json</artifactId>
-            <version>20231013</version>
+            <!-- GHSA-ghc9-756g-vrcv: JSONTokener unbounded numeric-string DoS,
+                 fixed in 20260719. -->
+            <version>20260719</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -181,7 +207,7 @@
         <dependency>
             <groupId>org.apache.spark</groupId>
             <artifactId>spark-mllib_2.12</artifactId>
-            <version>3.5.7</version>
+            <version>3.5.8</version>
             <!--<version>2.4.7</version>-->
         </dependency>
 
@@ -190,6 +216,24 @@
             <groupId>org.apache.hadoop</groupId>
             <artifactId>hadoop-common</artifactId>
             <version>3.4.0</version>
+            <exclusions>
+                <!-- SECEU-04. Hadoop replaces Log4j 1.x with reload4j, its
+                     maintained fork, and binds SLF4J to it. That is a second
+                     binding beside log4j-slf4j-impl below, which SLF4J resolves
+                     by picking one arbitrarily and warning about it, and it
+                     leaves a 1.x-era logging stack in the artefact. The 1.x API
+                     these libraries compile against is served by
+                     log4j-1.2-api 2.25.5, so logging keeps working through the
+                     2.x implementation alone. -->
+                <exclusion>
+                    <groupId>ch.qos.reload4j</groupId>
+                    <artifactId>reload4j</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-reload4j</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
 
         <dependency>
@@ -216,6 +260,24 @@
             <artifactId>hbase</artifactId>
             <version>${hbase.version}</version>
             <type>pom</type>
+            <exclusions>
+                <!-- SECEU-04. HBase 2.1.4 drags in Log4j 1.2.17, which has been
+                     end-of-life since 2015, and slf4j-log4j12, which binds SLF4J
+                     to it. Both land in the fat JAR beside the 2.x artefacts, so
+                     the application shipped a Log4j 1.x on the classpath however
+                     carefully 2.x was pinned, and SLF4J had two bindings to
+                     choose between. log4j-1.2-api and log4j-slf4j-impl (2.25.5,
+                     declared below) already provide the 1.x API and the SLF4J
+                     binding, so nothing loses a logger by removing these. -->
+                <exclusion>
+                    <groupId>log4j</groupId>
+                    <artifactId>log4j</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-log4j12</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
 
         <!-- https://mvnrepository.com/artifact/org.apache.hbase/hbase-client -->
@@ -268,11 +330,47 @@
             <groupId>org.apache.hbase</groupId>
             <artifactId>hbase-mapreduce</artifactId>
             <version>${hbase.version}</version>
+            <exclusions>
+                <!-- SECEU-04. HBase 2.1.4 drags in Log4j 1.2.17, which has been
+                     end-of-life since 2015, and slf4j-log4j12, which binds SLF4J
+                     to it. Both land in the fat JAR beside the 2.x artefacts, so
+                     the application shipped a Log4j 1.x on the classpath however
+                     carefully 2.x was pinned, and SLF4J had two bindings to
+                     choose between. log4j-1.2-api and log4j-slf4j-impl (2.25.5,
+                     declared below) already provide the 1.x API and the SLF4J
+                     binding, so nothing loses a logger by removing these. -->
+                <exclusion>
+                    <groupId>log4j</groupId>
+                    <artifactId>log4j</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-log4j12</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.apache.hbase</groupId>
             <artifactId>hbase-client</artifactId>
             <version>${hbase.version}</version>
+            <exclusions>
+                <!-- SECEU-04. HBase 2.1.4 drags in Log4j 1.2.17, which has been
+                     end-of-life since 2015, and slf4j-log4j12, which binds SLF4J
+                     to it. Both land in the fat JAR beside the 2.x artefacts, so
+                     the application shipped a Log4j 1.x on the classpath however
+                     carefully 2.x was pinned, and SLF4J had two bindings to
+                     choose between. log4j-1.2-api and log4j-slf4j-impl (2.25.5,
+                     declared below) already provide the 1.x API and the SLF4J
+                     binding, so nothing loses a logger by removing these. -->
+                <exclusion>
+                    <groupId>log4j</groupId>
+                    <artifactId>log4j</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-log4j12</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.apache.zookeeper</groupId>
