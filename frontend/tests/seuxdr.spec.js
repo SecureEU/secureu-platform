@@ -3,8 +3,8 @@ import path from 'path';
 
 const SCREENSHOTS = path.resolve('printscreens');
 
-const ADMIN_EMAIL = 'admin@testcorp.com';
-const ADMIN_PASSWORD = 'SecurePass123';
+const ADMIN_EMAIL = process.env.E2E_EMAIL || 'admin@testcorp.com';
+const ADMIN_PASSWORD = process.env.E2E_PASSWORD || 'SecurePass123';
 
 async function login(page) {
   await page.goto('/login');

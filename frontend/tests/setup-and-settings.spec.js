@@ -6,8 +6,8 @@ const SCREENSHOTS = path.resolve('printscreens');
 // Test data
 const COMPANY_NAME = 'TestCorp Security';
 const ADMIN_NAME = 'Admin User';
-const ADMIN_EMAIL = 'admin@testcorp.com';
-const ADMIN_PASSWORD = 'SecurePass123';
+const ADMIN_EMAIL = process.env.E2E_EMAIL || 'admin@testcorp.com';
+const ADMIN_PASSWORD = process.env.E2E_PASSWORD || 'SecurePass123';
 
 test.describe('Setup Wizard & Settings', () => {
   test('1. Home page shows setup button when no workspace exists', async ({ page }) => {

@@ -3,8 +3,8 @@ import path from 'path';
 
 const SCREENSHOTS = path.resolve('printscreens');
 
-const ADMIN_EMAIL = 'admin@testcorp.com';
-const ADMIN_PASSWORD = 'SecurePass123';
+const ADMIN_EMAIL = process.env.E2E_EMAIL || 'admin@testcorp.com';
+const ADMIN_PASSWORD = process.env.E2E_PASSWORD || 'SecurePass123';
 
 async function login(page) {
   await page.goto('/login');
@@ -115,13 +115,18 @@ test.describe('Red Flags Dashboard', () => {
 
     // Click Apply Filters
     await page.click('button:has-text("Apply Filters")');
-    await page.waitForTimeout(3000);
-    await page.screenshot({ path: `${SCREENSHOTS}/redflags--raw-logs-loaded.png`, fullPage: true });
 
-    // Should show raw log entries or empty state
-    const hasRawLogs = await page.locator('.font-mono').count() > 0;
-    const hasEmpty = await page.locator('text=No logs loaded').count() > 0;
-    expect(hasRawLogs || hasEmpty).toBeTruthy();
+    // Wait for the outcome rather than for a fixed 3 s. /api/redflags?endpoint=
+    // raw-logs/recent answers 200 and renders 100 entries, but took ~15 s from a
+    // workstation on a slow link to the deployment - so the sleep decided the
+    // result, and the test only passed where the network happened to be fast.
+    await expect
+      .poll(async () =>
+        (await page.locator('.font-mono').count()) > 0 ||
+        (await page.locator('text=No logs loaded').count()) > 0,
+      { timeout: 60000, intervals: [1000] })
+      .toBe(true);
+    await page.screenshot({ path: `${SCREENSHOTS}/redflags--raw-logs-loaded.png`, fullPage: true });
   });
 
   test('7. Pre-analysis Logs tab - view modes (table/json)', async ({ page }) => {
@@ -233,7 +238,10 @@ test.describe('Red Flags Dashboard', () => {
     // Click the play button to enable auto-refresh
     const playBtn = page.locator('button').filter({ has: page.locator('svg') }).filter({ hasText: '' });
     // Find the green/red toggle button near the auto-refresh indicator
-    const toggleBtn = page.locator('.bg-green-500, .bg-red-500').first();
+    // Scope to a button: the user menu's avatar carries a decorative presence dot
+    // (div.bg-green-500) that precedes the toggle in the DOM, so an unscoped
+    // .first() clicked the avatar and the toggle never flipped.
+    const toggleBtn = page.locator('button.bg-green-500, button.bg-red-500').first();
     if (await toggleBtn.count() > 0) {
       await toggleBtn.click();
       await page.waitForTimeout(1000);
