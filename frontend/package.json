@@ -18,7 +18,7 @@
     "date-fns": "^4.1.0",
     "jsonwebtoken": "^9.0.3",
     "lucide-react": "^0.511.0",
-    "mongodb": "^7.1.0",
+    "mongodb": "^7.10.0",
     "next": "15.5.29",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -35,10 +35,11 @@
   "overrides": {
     "postcss": "^8.5.23",
     "@typescript-eslint/parser": {
-      "minimatch": "^11.0.1"
+      "minimatch": "^11.0.13"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.1"
-    }
+      "minimatch": "^11.0.13"
+    },
+    "cross-spawn": "^7.1.1"
   }
 }
