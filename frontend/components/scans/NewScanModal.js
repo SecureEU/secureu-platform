@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { useAuth } from '@/lib/auth';
+import { startEndpointForScanType, planScanLaunch } from '@/lib/scan-start.mjs';
 
 // Icons as simple SVG components
 const NetworkIcon = () => (
@@ -52,9 +53,14 @@ const NewScanModal = ({ onClose }) => {
     scan_speed: 'normal',
     network_scan_type: 'normal',
     web_scan_type: 'baseline',
+    api_format: 'openapi',
     port: '80'
   });
   const [error, setError] = useState('');
+  // The scan this wizard has already inserted, if any. Set once the create call
+  // succeeds so that pressing "Launch Scan" again starts that scan rather than
+  // inserting a second one.
+  const [created, setCreated] = useState(null);
   const [success, setSuccess] = useState('');
 
   const scanTypes = [
@@ -91,7 +97,15 @@ const NewScanModal = ({ onClose }) => {
   const webScanTypes = [
     { id: 'baseline', name: 'Baseline', description: 'Quick passive scan for common issues', time: '~1-3 min' },
     { id: 'full-scan', name: 'Full Scan', description: 'Active scanning with attack simulation', time: '~10-30 min' },
-    { id: 'api-scan', name: 'API Scan', description: 'REST API security testing', time: '~5-15 min' }
+    { id: 'api-scan', name: 'API Scan', description: 'Reads an API definition and tests what it declares', time: '~5-15 min' }
+  ];
+
+  // zap-api-scan.py reads an API definition rather than spidering a site, and
+  // it has to be told which kind it is being given.
+  const apiFormats = [
+    { id: 'openapi', name: 'OpenAPI', hint: 'URL or path of the OpenAPI/Swagger document' },
+    { id: 'soap', name: 'SOAP', hint: 'URL or path of the WSDL document' },
+    { id: 'graphql', name: 'GraphQL', hint: 'URL of the GraphQL endpoint' }
   ];
 
   const scanSpeeds = [
@@ -127,11 +141,14 @@ const NewScanModal = ({ onClose }) => {
       scan_speed: 'normal',
       network_scan_type: 'normal',
       web_scan_type: 'baseline',
+      api_format: 'openapi',
       port: '80'
     });
     setError('');
     setSuccess('');
     setStep(1);
+    // A fresh wizard must be able to create again.
+    setCreated(null);
   };
 
   const validateStep = (stepNum) => {
@@ -181,30 +198,60 @@ const NewScanModal = ({ onClose }) => {
       scan_speed: formData.scan_speed,
       network_scan_type: formData.network_scan_type,
       web_scan_type: formData.web_scan_type,
+      api_format: formData.api_format,
       port: formData.port
     };
 
     try {
-      const response = await authFetch(`${API_URL}/scan/create`, {
-        method: 'POST',
-        body: JSON.stringify(requestData)
-      });
+      // "Launch Scan" has to launch. /scan/create only inserts a document with
+      // status "created"; the run starts via /nmap/start, /zap/start or
+      // /multi/start. Without that second call the wizard reported success and
+      // left the scan sitting unstarted until somebody pressed Play.
+      //
+      // The two calls fail independently, so a retry must not repeat the first:
+      // once a document exists, pressing the button again starts that one.
+      let plan = planScanLaunch({ created, scanType: formData.scan_type });
 
-      const data = await response.json();
-
-      if (response.ok) {
-        setSuccess(`Scan created successfully!`);
-        setTimeout(() => {
-          onClose();
-          resetForm();
-        }, 1500);
-      } else {
-        // The pentest API reports validation failures as {"error": "..."},
-        // not {"message": ...}. Reading the wrong key turned every specific
-        // message ("port must be between 1 and 65535", "target is too long")
-        // into a generic "Failed to create scan".
-        setError(data.error || data.message || 'Failed to create scan');
+      if (plan.action === 'create') {
+        const response = await authFetch(`${API_URL}/scan/create`, {
+          method: 'POST',
+          body: JSON.stringify(requestData)
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          // The pentest API reports validation failures as {"error": "..."},
+          // not {"message": ...}. Reading the wrong key turned every specific
+          // message ("port must be between 1 and 65535", "target is too long")
+          // into a generic "Failed to create scan".
+          setError(data.error || data.message || 'Failed to create scan');
+          return;
+        }
+        const record = { id: data.id ?? null };
+        setCreated(record);
+        plan = planScanLaunch({ created: record, scanType: formData.scan_type });
       }
+
+      if (plan.action === 'blocked') {
+        // The scan exists, so this is not a creation failure: say exactly what
+        // did not happen rather than implying nothing was saved.
+        setError(plan.reason);
+        return;
+      }
+
+      const started = await authFetch(`${API_URL}/${plan.endpoint}`, {
+        method: 'POST',
+        body: JSON.stringify({ scan_id: plan.scanId }),
+      });
+      if (!started.ok) {
+        const reason = await started.json().catch(() => ({}));
+        setError(reason.error || 'Scan was created but could not be started. Start it from the scans table.');
+        return;
+      }
+      setSuccess('Scan launched.');
+      setTimeout(() => {
+        onClose();
+        resetForm();
+      }, 1500);
     } catch (err) {
       setError('An unexpected error occurred. Please try again.');
       console.error('Error creating scan:', err);
@@ -449,6 +496,38 @@ const NewScanModal = ({ onClose }) => {
                     </button>
                   ))}
                 </div>
+
+                {formData.web_scan_type === 'api-scan' && (
+                  <div className="mt-3">
+                    <label className="block text-sm font-medium text-slate-700 mb-2">
+                      API Definition Format
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {apiFormats.map((format) => (
+                        <button
+                          key={format.id}
+                          type="button"
+                          onClick={() => setFormData(prev => ({ ...prev, api_format: format.id }))}
+                          className={`p-3 rounded-lg border-2 text-left transition-all ${
+                            formData.api_format === format.id
+                              ? 'border-purple-500 bg-purple-50'
+                              : 'border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          <span className={`font-medium text-sm ${formData.api_format === format.id ? 'text-purple-700' : 'text-slate-700'}`}>
+                            {format.name}
+                          </span>
+                          <p className="text-xs text-slate-500 mt-1">{format.hint}</p>
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2 mt-2">
+                      An API scan reads a definition, not a web page: the target must be the
+                      {formData.api_format === 'graphql' ? ' GraphQL endpoint' : ' definition document'}
+                      , for example http://host:3000/api-docs/swagger.json.
+                    </p>
+                  </div>
+                )}
               </div>
             )}
           </div>
