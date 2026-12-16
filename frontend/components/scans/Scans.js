@@ -7,6 +7,7 @@ import NewScanModal from './NewScanModal';
 import HostDetails from '../dashboard/HostDetails';
 import { useAuth } from '@/lib/auth';
 import { formatScanDate } from '@/utils/scanDate';
+import { startEndpointForScanType } from '@/lib/scan-start.mjs';
 
 // Badge Components
 const SeverityBadge = ({ count, level }) => {
@@ -80,21 +81,12 @@ const Scans = () => {
   }, [authLoading]);
 
   const handleStartScan = async (scanId, scanType) => {
-    let endpoint;
-
-    switch(scanType) {
-      case 'network':
-        endpoint = 'nmap/start';
-        break;
-      case 'web':
-        endpoint = 'zap/start';
-        break;
-      case 'multi':
-        endpoint = 'multi/start';
-        break;
-      default:
-        setError(`Unknown scan type: ${scanType}`);
-        return;
+    // Shared with the new-scan wizard so the two cannot disagree about which
+    // runner owns a scan type.
+    const endpoint = startEndpointForScanType(scanType);
+    if (!endpoint) {
+      setError(`Unknown scan type: ${scanType}`);
+      return;
     }
 
     try {

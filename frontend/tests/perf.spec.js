@@ -32,7 +32,11 @@ test('home dashboard settles quickly and pulls little data', async ({ page }) =>
   const proxy = trackProxy(page);
   const t0 = Date.now();
   await page.goto('/');
-  await page.waitForSelector('text=Total Alerts', { timeout: 60000 });
+  // The home page renders UnifiedDashboard, whose cards are "Total Scans",
+  // "Vulnerabilities", "Alerts (24h)" and "Active Agents". "Total Alerts" is a
+  // SIEM card (components/siem/SIEMDashboard.js:642) and has never appeared here,
+  // so this waited out its full 60 s on every run and then failed.
+  await page.waitForSelector('text=Security Overview', { timeout: 60000 });
   await page.waitForLoadState('networkidle', { timeout: 120000 });
   const ms = Date.now() - t0;
   await page.screenshot({ path: `${SCREENSHOTS}/perf--home.png`, fullPage: true });
